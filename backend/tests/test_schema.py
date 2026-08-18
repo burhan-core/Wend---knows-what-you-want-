@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app.models import Event, Item, User
+from app.models import Event, Item, Recommendation, User
 from app.models.enums import Domain, EventSource, Rating
 
 
@@ -90,6 +90,134 @@ async def test_an_event_requires_a_real_user(db_session):
     )
     with pytest.raises(IntegrityError):
         await db_session.flush()
+
+
+async def _a_user_and_item(session) -> tuple[uuid.UUID, uuid.UUID]:
+    user = User()
+    session.add(user)
+    item = await _an_item(session, external_id=f"chk-{uuid.uuid4()}")
+    await session.flush()
+    return user.user_id, item.item_id
+
+
+@pytest.mark.parametrize(
+    ("sql", "params_extra"),
+    [
+        pytest.param(
+            "INSERT INTO events (event_id, user_id, domain, item_id, rating, source)"
+            " VALUES (:id, :user_id, 'movie', :item_id, 'ecstatic', 'manual')",
+            {},
+            id="events.rating",
+        ),
+        pytest.param(
+            "INSERT INTO events (event_id, user_id, domain, item_id, rating, mood_tag, source)"
+            " VALUES (:id, :user_id, 'movie', :item_id, 'loved', 'furious', 'manual')",
+            {},
+            id="events.mood_tag",
+        ),
+        pytest.param(
+            "INSERT INTO events (event_id, user_id, domain, item_id, rating, source)"
+            " VALUES (:id, :user_id, 'movie', :item_id, 'loved', 'other')",
+            {},
+            id="events.source",
+        ),
+    ],
+)
+async def test_an_invented_events_enum_value_is_rejected(db_session, sql, params_extra):
+    # ADR-0011's database-level enforcement is claimed for every enum column, not
+    # just items.domain -- this proves it for events.rating, events.mood_tag, and
+    # events.source too.
+    user_id, item_id = await _a_user_and_item(db_session)
+    with pytest.raises(IntegrityError):
+        await db_session.execute(
+            text(sql),
+            {"id": uuid.uuid4(), "user_id": user_id, "item_id": item_id, **params_extra},
+        )
+
+
+async def test_an_invented_recommendation_feedback_is_rejected(db_session):
+    user_id, item_id = await _a_user_and_item(db_session)
+    with pytest.raises(IntegrityError):
+        await db_session.execute(
+            text(
+                "INSERT INTO recommendations (rec_id, user_id, domain, item_id, score, rank,"
+                " feedback) VALUES (:id, :user_id, 'movie', :item_id, 0.5, 1, 'meh')"
+            ),
+            {"id": uuid.uuid4(), "user_id": user_id, "item_id": item_id},
+        )
+
+
+async def test_recommendation_round_trips_its_fks_and_scoring_fields(db_session):
+    # docs/DATA_MODEL.md and ADR-0011 claim this table's shape but nothing else in
+    # the suite ever inserts a row into it.
+    user_id, item_id = await _a_user_and_item(db_session)
+    rec = Recommendation(
+        user_id=user_id,
+        domain=Domain.MOVIE,
+        item_id=item_id,
+        score=0.87,
+        rank=1,
+    )
+    db_session.add(rec)
+    await db_session.flush()
+    await db_session.refresh(rec)
+
+    assert rec.user_id == user_id
+    assert rec.item_id == item_id
+    assert rec.score == pytest.approx(0.87)
+    assert rec.rank == 1
+    # docs/DATA_MODEL.md: null means shown-but-not-acted-on, distinct from a
+    # recorded skip (RecFeedback.SKIP is a real, different value).
+    assert rec.feedback is None
+
+
+async def test_recommendation_requires_real_user_and_item_fks(db_session):
+    with pytest.raises(IntegrityError):
+        await db_session.execute(
+            text(
+                "INSERT INTO recommendations (rec_id, user_id, domain, item_id, score, rank)"
+                " VALUES (:id, :user_id, 'movie', :item_id, 0.5, 1)"
+            ),
+            {"id": uuid.uuid4(), "user_id": uuid.uuid4(), "item_id": uuid.uuid4()},
+        )
+
+
+async def test_item_raw_metadata_round_trips_nested_jsonb(db_session):
+    # jsonb is one of the stated justifications for ADR-0012 (real Postgres, not
+    # SQLite); nothing previously asserted a read-back, only a write.
+    nested = {
+        "year": 1975,
+        "genres": ["drama", "war"],
+        "credits": {"director": "Stanley Kubrick", "cast": ["Ryan O'Neal"]},
+        "ratings": [{"source": "imdb", "value": 8.1}, {"source": "rt", "value": 92}],
+        "flags": {"franchise": False, "sequel": None},
+    }
+    item = Item(
+        domain=Domain.MOVIE,
+        title="Barry Lyndon",
+        raw_metadata=nested,
+        external_id="tt0072890-jsonb",
+    )
+    db_session.add(item)
+    await db_session.flush()
+    db_session.expunge(item)
+
+    reloaded = await db_session.get(Item, item.item_id)
+    assert reloaded.raw_metadata == nested
+
+
+async def test_events_user_id_timestamp_index_exists_descending(db_session):
+    # compare_metadata (test_migrations.py) catches drift between the models and
+    # the migration, but not deletion from both at once. Assert the index is
+    # actually present in the running database, DESC ordering included.
+    row = await db_session.execute(
+        text("SELECT indexdef FROM pg_indexes WHERE indexname = :name"),
+        {"name": "ix_events_user_id_timestamp"},
+    )
+    indexdef = row.scalar_one()
+    assert "user_id" in indexdef
+    assert "DESC" in indexdef
+    assert indexdef.index("user_id") < indexdef.index("DESC")
 
 
 async def test_mood_tag_is_nullable(db_session):

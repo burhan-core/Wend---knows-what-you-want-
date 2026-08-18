@@ -9,8 +9,11 @@ import os
 import pytest
 import pytest_asyncio
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
+
+import app.models  # noqa: F401  - registers every table on Base.metadata
+from app.db.base import Base
 
 TEST_DATABASE_URL = os.environ.get(
     "TEST_DATABASE_URL",
@@ -113,3 +116,27 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         if _SESSION_LOOP_FIXTURES.isdisjoint(item.fixturenames):
             continue  # doesn't touch the session-scoped DB fixtures
         item.add_marker(pytest.mark.asyncio(loop_scope="session"), append=False)
+
+
+@pytest_asyncio.fixture(scope="session")
+async def _schema(db_engine):
+    """Create the schema once per session from the model metadata.
+
+    Migrations get their own dedicated test in tests/test_migrations.py rather
+    than being the mechanism every other test depends on.
+    """
+    async with db_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+        await conn.run_sync(Base.metadata.create_all)
+    yield
+
+
+@pytest_asyncio.fixture
+async def db_session(db_engine, _schema) -> AsyncSession:
+    """A session inside a transaction that is always rolled back."""
+    async with db_engine.connect() as conn:
+        transaction = await conn.begin()
+        maker = async_sessionmaker(bind=conn, expire_on_commit=False)
+        async with maker() as session:
+            yield session
+        await transaction.rollback()

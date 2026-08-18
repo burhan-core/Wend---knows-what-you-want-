@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 import app.models  # noqa: F401  - registers every table on Base.metadata
+from app.config import get_settings
 from app.db.base import Base
 
 TEST_DATABASE_URL = os.environ.get(
@@ -51,6 +52,15 @@ async def _create_test_database_if_missing() -> None:
         pytest.exit(_UNREACHABLE, returncode=1)
     finally:
         await engine.dispose()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _use_the_test_database():
+    """Every test runs against wend_test, never the development database."""
+    os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest_asyncio.fixture(scope="session")

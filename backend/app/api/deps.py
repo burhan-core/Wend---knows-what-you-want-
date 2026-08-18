@@ -8,6 +8,7 @@ nothing beneath it.
 """
 
 import uuid
+from typing import Annotated
 
 from fastapi import Depends, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,7 +35,7 @@ def _parse(raw: str | None) -> uuid.UUID | None:
 async def get_current_user(
     request: Request,
     response: Response,
-    session: AsyncSession = Depends(get_session),  # noqa: B008 - FastAPI's idiomatic pattern
+    session: Annotated[AsyncSession, Depends(get_session)],
 ) -> uuid.UUID:
     settings = get_settings()
     user_id = _parse(request.cookies.get(COOKIE_NAME))
@@ -53,6 +54,13 @@ async def get_current_user(
             samesite="lax",
             max_age=COOKIE_MAX_AGE,
             path="/",
+            # Not secure in development: local dev runs over plain HTTP on
+            # localhost, so hardcoding secure=True would silently break the
+            # cookie there. Everywhere else, secure is warranted even though
+            # this is only an anonymous per-device id in v1 - it stops being
+            # anonymous once the OAuth migration ADR-0003 anticipates lands,
+            # and setting the default now is cheaper than remembering it then.
+            secure=settings.wend_env != "development",
         )
 
     if await session.get(User, user_id) is None:

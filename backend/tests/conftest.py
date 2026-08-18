@@ -178,6 +178,7 @@ async def identity_client(db_session):
     endpoint that docs/API_SPEC.md does not describe.
     """
     import uuid as _uuid
+    from typing import Annotated
 
     from fastapi import Depends, FastAPI
     from httpx import ASGITransport, AsyncClient
@@ -188,7 +189,7 @@ async def identity_client(db_session):
     probe_app = FastAPI()
 
     @probe_app.get("/probe")
-    async def probe(user_id: _uuid.UUID = Depends(get_current_user)) -> dict:  # noqa: B008
+    async def probe(user_id: Annotated[_uuid.UUID, Depends(get_current_user)]) -> dict:
         return {"user_id": str(user_id)}
 
     async def _override_session():

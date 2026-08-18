@@ -11,6 +11,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import Depends, Request, Response
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -63,8 +64,13 @@ async def get_current_user(
             secure=settings.wend_env != "development",
         )
 
-    if await session.get(User, user_id) is None:
-        session.add(User(user_id=user_id))
-        await session.flush()
+    # get-then-add is not safe here: two concurrent first requests carrying the
+    # same fresh cookie can both miss the session.get() before either commits,
+    # and the second insert then raises IntegrityError. Use the same upsert
+    # idiom as app/db/seed.py instead of "simplifying" this back to get-then-add.
+    await session.execute(
+        insert(User).values(user_id=user_id).on_conflict_do_nothing(index_elements=["user_id"])
+    )
+    await session.flush()
 
     return user_id

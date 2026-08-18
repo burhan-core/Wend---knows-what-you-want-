@@ -77,36 +77,49 @@ async def db_connection(db_engine):
         await transaction.rollback()
 
 
-# Fixtures whose async work happens on the session-scoped loop. Any test that
-# requests one of these (directly or transitively) must itself run on that same
-# loop, or it hits the mismatch this hook works around (see the hook's docstring).
-# Extend this set if a later task adds another session-scoped async DB fixture.
-_SESSION_LOOP_FIXTURES = {"db_engine", "db_connection"}
-
-
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Force DB-touching async tests onto `db_engine`'s session-scoped event loop.
+    """Put every async test on one shared, session-scoped event loop by default.
 
     Why this exists: `asyncio_default_fixture_loop_scope = session` (pytest.ini)
     only sets the loop scope for async *fixtures*; in pytest-asyncio 0.25 there is
     no matching ini option for *tests*, so `asyncio_mode = auto` still tags every
-    test with its own function-scoped loop by default. `db_engine`/`db_connection`
-    open their asyncpg connection and transaction on the fixture's session-scoped
-    loop; a test running on a different (function-scoped) loop that then awaits
-    that connection gets asyncpg's "Task ... got Future ... attached to a
-    different loop" RuntimeError. Re-tagging the test's own "asyncio" marker with
-    `loop_scope="session"` puts the test on the same loop as the fixture.
+    test with its own function-scoped loop by default. That mismatch is not
+    survivable: pytest-asyncio 0.25 does not reliably support mixing a
+    session-scoped async fixture (like `db_engine`) with function-scoped async
+    tests, because the session-scoped loop is lazily created on first use. If a
+    plain function-scoped async test runs — and is torn down — before anything
+    requests `db_engine`, the session loop that gets bound afterwards no longer
+    lines up with the one later tests run on, and every later test that touches
+    `db_engine`/`db_connection`/`db_session` fails with asyncpg's "Task ... got
+    Future ... attached to a different loop" RuntimeError. Critically, this is
+    order-dependent: it does not reproduce if a `db_engine`-based test happens to
+    run first, only under whatever collection order pytest picks (alphabetical,
+    by default) — which makes it look like it points at unrelated code.
 
-    What the guard deliberately excludes:
-    - Tests that don't use `db_engine`/`db_connection` (checked via
-      `item.fixturenames`, which includes fixtures pulled in transitively) are
-      left on pytest-asyncio's normal per-test function-scoped loop. Forcing
-      *every* async test onto one shared loop would silently remove pytest-
-      asyncio's per-test isolation for tests that have nothing to do with this
-      problem.
-    - A test that already sets its own explicit `loop_scope`/`scope` on its
-      `@pytest.mark.asyncio(...)` is left alone rather than overwritten, so a
-      deliberate future override isn't silently clobbered by this hook.
+    History: this hook originally retagged only tests that used
+    `db_engine`/`db_connection` (checked via `item.fixturenames`), leaving every
+    other async test on pytest-asyncio's normal per-test function-scoped loop, on
+    the theory that forcing everything onto one shared loop was an unnecessary
+    loss of per-test isolation. That guard was removed after Task 4 added the
+    first async test outside it (`test_migrations_match_the_models`, which uses
+    only a function-scoped fixture with no engine of its own) and immediately hit
+    the failure above merely by running before `db_engine` was first
+    instantiated. The earlier objection was theoretical; this failure was
+    concrete and order-dependent, which is the most expensive kind to debug — it
+    passes locally, fails in CI, and blames innocent code. If you are tempted to
+    narrow this hook again, put it back to a `db_engine`-only guard, know that it
+    was tried once and reverted for exactly this reason, and prove first that no
+    other test can ever run, and be torn down, before `db_engine`'s first use.
+
+    The cost accepted in exchange: async tests share one event loop, so a test
+    that leaves a dangling task could in principle affect the next one. That risk
+    is real but small and detectable, and it is far cheaper than an
+    order-dependent failure in an unrelated file.
+
+    The escape hatch: a test that already sets its own explicit `loop_scope`/
+    `scope` on its `@pytest.mark.asyncio(...)` is left alone rather than
+    overwritten, so a future test that genuinely needs loop isolation from the
+    rest of the suite can opt out deliberately.
     """
     for item in items:
         marker = item.get_closest_marker("asyncio")
@@ -114,8 +127,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             continue
         if marker.kwargs.get("loop_scope") or marker.kwargs.get("scope"):
             continue  # test already chose its own loop scope explicitly
-        if _SESSION_LOOP_FIXTURES.isdisjoint(item.fixturenames):
-            continue  # doesn't touch the session-scoped DB fixtures
         item.add_marker(pytest.mark.asyncio(loop_scope="session"), append=False)
 
 
@@ -129,6 +140,22 @@ async def _schema(db_engine):
     async with db_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
+    yield
+
+
+@pytest_asyncio.fixture
+async def migration_database():
+    """A database owned solely by the migration tests, empty at every entry.
+
+    Dropping and recreating rather than downgrading: a broken downgrade is one of
+    the things these tests exist to catch, so setup must not depend on it.
+    """
+    name = "wend_migrations_test"
+    engine = create_async_engine(_ADMIN_URL, isolation_level="AUTOCOMMIT")
+    async with engine.connect() as conn:
+        await conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        await conn.execute(text(f'CREATE DATABASE "{name}"'))
+    await engine.dispose()
     yield
 
 

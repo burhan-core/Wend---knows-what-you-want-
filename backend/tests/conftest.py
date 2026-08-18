@@ -5,6 +5,7 @@ docs/DECISIONS.md ADR-0012 for why, and for the cost that buys.
 """
 
 import os
+from collections.abc import AsyncGenerator
 
 import pytest
 import pytest_asyncio
@@ -132,8 +133,15 @@ async def _schema(db_engine):
 
 
 @pytest_asyncio.fixture
-async def db_session(db_engine, _schema) -> AsyncSession:
-    """A session inside a transaction that is always rolled back."""
+async def db_session(db_engine, _schema) -> AsyncGenerator[AsyncSession, None]:
+    """A session inside a transaction that is always rolled back.
+
+    Two tests intentionally trigger an IntegrityError, which aborts the
+    DBAPI transaction before this fixture's own rollback runs; the resulting
+    "transaction already deassociated from connection" SAWarning is benign
+    -- the rollback still executes on the connection that owns it, and there
+    is no cross-test leakage.
+    """
     async with db_engine.connect() as conn:
         transaction = await conn.begin()
         maker = async_sessionmaker(bind=conn, expire_on_commit=False)

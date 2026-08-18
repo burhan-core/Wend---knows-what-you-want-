@@ -170,6 +170,37 @@ async def migration_database():
 
 
 @pytest_asyncio.fixture
+async def identity_client(db_session):
+    """A throwaway app exposing one route behind get_current_user.
+
+    1A owns no HTTP surface of its own - POST /events arrives in slice 1B - so the
+    dependency is exercised through a probe route rather than by inventing an
+    endpoint that docs/API_SPEC.md does not describe.
+    """
+    import uuid as _uuid
+
+    from fastapi import Depends, FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api.deps import get_current_user
+    from app.db.session import get_session
+
+    probe_app = FastAPI()
+
+    @probe_app.get("/probe")
+    async def probe(user_id: _uuid.UUID = Depends(get_current_user)) -> dict:  # noqa: B008
+        return {"user_id": str(user_id)}
+
+    async def _override_session():
+        yield db_session
+
+    probe_app.dependency_overrides[get_session] = _override_session
+    transport = ASGITransport(app=probe_app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+
+@pytest_asyncio.fixture
 async def db_session(db_engine, _schema) -> AsyncGenerator[AsyncSession, None]:
     """A session inside a transaction that is always rolled back.
 

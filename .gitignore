@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# ML datasets and artifacts - never commit datasets to the repo (spec 5.1)
+ml/data/
+*.ckpt
+*.pkl
+# Trained re-ranker artifacts are tracked deliberately; see docs/DECISIONS.md
+!ml/training/artifacts/reranker_*.txt
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

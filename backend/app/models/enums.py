@@ -47,7 +47,7 @@ class RecFeedback(str, Enum):
 def enum_column(enum_cls: type[Enum], name: str) -> SAEnum:
     """A VARCHAR + CHECK column for `enum_cls`.
 
-    Three arguments are load-bearing; removing any silently breaks enforcement:
+    Four arguments are load-bearing; removing any silently breaks enforcement:
 
     - `native_enum=False`: VARCHAR + CHECK rather than native Postgres ENUM,
       so values stay cheap to evolve (ADR-0011).
@@ -57,6 +57,12 @@ def enum_column(enum_cls: type[Enum], name: str) -> SAEnum:
     - `values_callable`: Without it SQLAlchemy persists the Python member *name*
       (`LOVED`) rather than its value (`loved`), and the wire contract in
       docs/API_SPEC.md silently stops matching what is stored.
+    - `validate_strings=True`: makes SQLAlchemy itself reject an invalid string
+      assigned to the column (e.g. `event.rating = "ecstatic"`) at flush time with
+      a clear `LookupError`, instead of only relying on the database's CHECK to
+      catch it later with a less specific `IntegrityError`. Belt-and-braces with
+      `create_constraint=True` above: this catches ORM writers earlier, the CHECK
+      still catches everything else (raw SQL, other clients).
     """
     return SAEnum(
         enum_cls,

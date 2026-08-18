@@ -73,18 +73,43 @@ async def db_connection(db_engine):
         await transaction.rollback()
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Run every async test on the same session-scoped event loop as `db_engine`.
+# Fixtures whose async work happens on the session-scoped loop. Any test that
+# requests one of these (directly or transitively) must itself run on that same
+# loop, or it hits the mismatch this hook works around (see the hook's docstring).
+# Extend this set if a later task adds another session-scoped async DB fixture.
+_SESSION_LOOP_FIXTURES = {"db_engine", "db_connection"}
 
-    `asyncio_default_fixture_loop_scope = session` (pytest.ini) only sets the loop
-    scope for async *fixtures*; in pytest-asyncio 0.25 there is no matching ini
-    option for tests, so `asyncio_mode = auto` still tags each test with a
-    function-scoped loop. A test then awaits a connection whose transaction was
-    opened on the fixture's session-scoped loop, which asyncpg rejects with
-    "Task ... got Future ... attached to a different loop". Re-tagging every
-    already-collected "asyncio" item with `loop_scope="session"` here keeps that
-    fix in one place instead of requiring a marker on every test module.
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Force DB-touching async tests onto `db_engine`'s session-scoped event loop.
+
+    Why this exists: `asyncio_default_fixture_loop_scope = session` (pytest.ini)
+    only sets the loop scope for async *fixtures*; in pytest-asyncio 0.25 there is
+    no matching ini option for *tests*, so `asyncio_mode = auto` still tags every
+    test with its own function-scoped loop by default. `db_engine`/`db_connection`
+    open their asyncpg connection and transaction on the fixture's session-scoped
+    loop; a test running on a different (function-scoped) loop that then awaits
+    that connection gets asyncpg's "Task ... got Future ... attached to a
+    different loop" RuntimeError. Re-tagging the test's own "asyncio" marker with
+    `loop_scope="session"` puts the test on the same loop as the fixture.
+
+    What the guard deliberately excludes:
+    - Tests that don't use `db_engine`/`db_connection` (checked via
+      `item.fixturenames`, which includes fixtures pulled in transitively) are
+      left on pytest-asyncio's normal per-test function-scoped loop. Forcing
+      *every* async test onto one shared loop would silently remove pytest-
+      asyncio's per-test isolation for tests that have nothing to do with this
+      problem.
+    - A test that already sets its own explicit `loop_scope`/`scope` on its
+      `@pytest.mark.asyncio(...)` is left alone rather than overwritten, so a
+      deliberate future override isn't silently clobbered by this hook.
     """
     for item in items:
-        if item.get_closest_marker("asyncio") is not None:
-            item.add_marker(pytest.mark.asyncio(loop_scope="session"), append=False)
+        marker = item.get_closest_marker("asyncio")
+        if marker is None:
+            continue
+        if marker.kwargs.get("loop_scope") or marker.kwargs.get("scope"):
+            continue  # test already chose its own loop scope explicitly
+        if _SESSION_LOOP_FIXTURES.isdisjoint(item.fixturenames):
+            continue  # doesn't touch the session-scoped DB fixtures
+        item.add_marker(pytest.mark.asyncio(loop_scope="session"), append=False)

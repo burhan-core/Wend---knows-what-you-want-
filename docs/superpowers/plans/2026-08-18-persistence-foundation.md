@@ -375,14 +375,25 @@ class RecFeedback(str, Enum):
 def enum_column(enum_cls: type[Enum], name: str) -> SAEnum:
     """A VARCHAR + CHECK column for `enum_cls`.
 
-    `values_callable` is not optional. Without it SQLAlchemy persists the Python
-    member *name* (`LOVED`) rather than its value (`loved`), and the wire contract
-    in docs/API_SPEC.md silently stops matching what is stored (ADR-0011).
+    Three arguments carry weight here, and dropping any one of them fails quietly:
+
+    `create_constraint=True` is what actually emits the CHECK. In SQLAlchemy 2.0 it
+    defaults to False (it was True in 1.3), so `native_enum=False` alone gives a bare
+    VARCHAR with no database-level enforcement at all - exactly the silent erosion
+    ADR-0011 exists to prevent.
+
+    `values_callable` controls what gets stored. Without it SQLAlchemy persists the
+    Python member *name* (`LOVED`) rather than its value (`loved`), and the wire
+    contract in docs/API_SPEC.md silently stops matching what is in the database.
+
+    `native_enum=False` keeps this a VARCHAR + CHECK rather than a native Postgres
+    ENUM type, so values stay cheap to evolve (ADR-0011).
     """
     return SAEnum(
         enum_cls,
         name=name,
         native_enum=False,
+        create_constraint=True,
         values_callable=lambda cls: [member.value for member in cls],
         validate_strings=True,
     )
@@ -809,6 +820,12 @@ from tests.conftest import TEST_DATABASE_URL
 
 BACKEND = Path(__file__).resolve().parents[1]
 
+# Migrations get their OWN database. The rest of the suite builds its schema from
+# Base.metadata (tests/conftest.py::_schema); running alembic against that same
+# database would hit tables that already exist with no alembic_version row to
+# explain them. Two mechanisms, two databases, neither deferring to the other.
+MIGRATION_DATABASE_URL = TEST_DATABASE_URL.rsplit("/", 1)[0] + "/wend_migrations_test"
+
 
 def _alembic(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
@@ -816,25 +833,27 @@ def _alembic(*args: str) -> subprocess.CompletedProcess:
         cwd=BACKEND,
         capture_output=True,
         text=True,
-        env={**os.environ, "DATABASE_URL": TEST_DATABASE_URL},
+        env={**os.environ, "DATABASE_URL": MIGRATION_DATABASE_URL},
     )
 
 
-def test_migrations_round_trip(_schema):
+def test_migrations_round_trip(migration_database):
     # Down to nothing and back up again. A downgrade that does not work is a
     # migration you cannot back out of in production.
-    assert _alembic("upgrade", "head").returncode == 0
-    down = _alembic("downgrade", "base")
-    assert down.returncode == 0, down.stderr
     up = _alembic("upgrade", "head")
     assert up.returncode == 0, up.stderr
+    down = _alembic("downgrade", "base")
+    assert down.returncode == 0, down.stderr
+    again = _alembic("upgrade", "head")
+    assert again.returncode == 0, again.stderr
 
 
-async def test_migrations_match_the_models(_schema):
+async def test_migrations_match_the_models(migration_database):
     # The failure mode this catches: someone adds a column to a model and forgets
     # to generate the migration. Everything passes locally, production has no column.
-    _alembic("upgrade", "head")
-    engine = create_async_engine(TEST_DATABASE_URL)
+    up = _alembic("upgrade", "head")
+    assert up.returncode == 0, up.stderr
+    engine = create_async_engine(MIGRATION_DATABASE_URL)
     try:
         async with engine.connect() as conn:
             diff = await conn.run_sync(
@@ -847,12 +866,33 @@ async def test_migrations_match_the_models(_schema):
     assert diff == [], f"models and migrations have drifted: {diff}"
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [ ] **Step 2: Add the migration-database fixture**
+
+Append to `backend/tests/conftest.py`:
+
+```python
+@pytest_asyncio.fixture
+async def migration_database():
+    """A database owned solely by the migration tests, empty at every entry.
+
+    Dropping and recreating rather than downgrading: a broken downgrade is one of
+    the things these tests exist to catch, so setup must not depend on it.
+    """
+    name = "wend_migrations_test"
+    engine = create_async_engine(_ADMIN_URL, isolation_level="AUTOCOMMIT")
+    async with engine.connect() as conn:
+        await conn.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
+        await conn.execute(text(f'CREATE DATABASE "{name}"'))
+    await engine.dispose()
+    yield
+```
+
+- [ ] **Step 3: Run test to verify it fails**
 
 Run: `PY -m pytest tests/test_migrations.py -v`
 Expected: FAIL — alembic exits non-zero, `No config file 'alembic.ini' found`
 
-- [ ] **Step 3: Scaffold Alembic**
+- [ ] **Step 4: Scaffold Alembic**
 
 Run from `backend/`: `PY -m alembic init -t async migrations`
 
@@ -896,16 +936,21 @@ config.set_main_option(
 target_metadata = Base.metadata
 
 
-def _configure(connection: Connection) -> None:
+def do_run_migrations(connection: Connection) -> None:
+    """Configure and run inside ONE sync context.
+
+    Alembic's context is bound to a specific connection and its transaction.
+    Splitting configure and run_migrations across two run_sync calls leaves the
+    migrations outside the transaction that was configured for them.
+    """
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
-        # Required for VARCHAR + CHECK enums (ADR-0011): without it, autogenerate
-        # cannot see a changed CHECK constraint and emits an empty migration.
-        render_as_batch=False,
         compare_type=True,
         compare_server_default=True,
     )
+    with context.begin_transaction():
+        context.run_migrations()
 
 
 def run_migrations_offline() -> None:
@@ -926,10 +971,7 @@ async def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     async with connectable.connect() as connection:
-        await connection.run_sync(lambda conn: _configure(conn))
-        await connection.run_sync(
-            lambda _: context.run_migrations()  # noqa: ARG005
-        )
+        await connection.run_sync(do_run_migrations)
     await connectable.dispose()
 
 
@@ -939,7 +981,7 @@ else:
     asyncio.run(run_migrations_online())
 ```
 
-- [ ] **Step 4: Generate the first migration**
+- [ ] **Step 5: Generate the first migration**
 
 Run from `backend/`, with `docker compose up -d` already running:
 
@@ -957,14 +999,14 @@ Open the generated file in `backend/migrations/versions/`. Verify by eye that it
 If any enum rendered as `postgresql.ENUM`, `values_callable` or `native_enum=False` is missing from
 `enum_column` — fix Task 2 rather than hand-editing the migration.
 
-- [ ] **Step 5: Run tests to verify they pass**
+- [ ] **Step 6: Run tests to verify they pass**
 
 Run: `PY -m pytest tests/test_migrations.py -v`
 Expected: PASS — 2 tests.
 
 Then the whole suite: `PY -m pytest -q`. Expected: all green.
 
-- [ ] **Step 6: Lint, then commit**
+- [ ] **Step 7: Lint, then commit**
 
 ```bash
 PY -m ruff check . && PY -m black --check .

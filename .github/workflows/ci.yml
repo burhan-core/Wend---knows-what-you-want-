@@ -13,6 +13,20 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: wend
+          POSTGRES_PASSWORD: wend
+          POSTGRES_DB: wend
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wend -d wend"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,6 +39,9 @@ jobs:
       - run: ruff check .
       - run: black --check .
       - run: pytest -q
+        env:
+          # CI Postgres is on the default port; local dev is on 5433 (ADR-0009).
+          TEST_DATABASE_URL: postgresql+asyncpg://wend:wend@localhost:5432/wend_test
 
   frontend:
     runs-on: ubuntu-latest

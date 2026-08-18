@@ -47,14 +47,22 @@ class RecFeedback(str, Enum):
 def enum_column(enum_cls: type[Enum], name: str) -> SAEnum:
     """A VARCHAR + CHECK column for `enum_cls`.
 
-    `values_callable` is not optional. Without it SQLAlchemy persists the Python
-    member *name* (`LOVED`) rather than its value (`loved`), and the wire contract
-    in docs/API_SPEC.md silently stops matching what is stored (ADR-0011).
+    Three arguments are load-bearing; removing any silently breaks enforcement:
+
+    - `native_enum=False`: VARCHAR + CHECK rather than native Postgres ENUM,
+      so values stay cheap to evolve (ADR-0011).
+    - `create_constraint=True`: SQLAlchemy 2.0 defaults to False; without it,
+      the CHECK constraint is never emitted, leaving raw-SQL writers free to
+      insert invented values.
+    - `values_callable`: Without it SQLAlchemy persists the Python member *name*
+      (`LOVED`) rather than its value (`loved`), and the wire contract in
+      docs/API_SPEC.md silently stops matching what is stored.
     """
     return SAEnum(
         enum_cls,
         name=name,
         native_enum=False,
+        create_constraint=True,
         values_callable=lambda cls: [member.value for member in cls],
         validate_strings=True,
     )

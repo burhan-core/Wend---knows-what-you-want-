@@ -230,9 +230,9 @@ be read as such.
 
 ## ADR-0011 — Enums as VARCHAR + CHECK, not native Postgres types — *2026-08-18*
 
-**Decision.** The five enums map through `Enum(native_enum=False, values_callable=…)`, which emits
-a `VARCHAR` column plus a `CHECK` constraint. Python enums in `app/models/enums.py` are the single
-source of truth.
+**Decision.** The five enums map through `Enum(native_enum=False, create_constraint=True,
+values_callable=…)`, which emits a `VARCHAR` column plus a `CHECK` constraint. Python enums in
+`app/models/enums.py` are the single source of truth.
 
 **Context.** `docs/DATA_MODEL.md` calls the `domain` enum load-bearing: "letting callers invent
 domains would erode it silently." Enforcement therefore has to sit in the database. Pydantic already
@@ -247,10 +247,11 @@ within days of the schema being written (ADR-0010) and `domain` may yet grow, so
 worth more here than type strength. *Plain text validated only in Pydantic* — simplest migrations,
 rejected as precisely the silent erosion the data model warns about.
 
-**The `values_callable` detail.** Without that argument SQLAlchemy persists the Python member *name*
-(`LOVED`) rather than its value (`loved`), and the wire contract in `docs/API_SPEC.md` quietly stops
-matching what is stored. It is a one-argument mistake that stays invisible until it is expensive, so
-a test asserts the stored representation rather than trusting the mapping.
+**The load-bearing arguments.** `create_constraint=True` is required in SQLAlchemy 2.0 to emit the
+CHECK constraint; without it the column is bare VARCHAR and raw-SQL writers bypass enforcement.
+`values_callable` ensures SQLAlchemy persists the Python member *value* (`loved`) rather than its
+name (`LOVED`), so the wire contract in `docs/API_SPEC.md` matches what is stored. Either mistake
+stays invisible until it is expensive, so tests assert the stored representation and the emitted DDL.
 
 **Cost accepted.** A `CHECK` constraint is weaker documentation than a named type: `\d events` shows
 a constraint expression rather than a domain type, and tooling that introspects types sees only

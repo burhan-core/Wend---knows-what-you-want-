@@ -1,7 +1,11 @@
 """The enums are the wire contract in docs/API_SPEC.md, so they are asserted, not assumed."""
 
+from sqlalchemy import Column, Integer, MetaData, Table
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.schema import CreateTable
+
 from app.db.base import Base
-from app.models.enums import Domain, EventSource, MoodTag, Rating, RecFeedback
+from app.models.enums import Domain, EventSource, MoodTag, Rating, RecFeedback, enum_column
 
 
 def test_domain_values_match_the_data_model():
@@ -38,3 +42,26 @@ def test_metadata_has_a_naming_convention():
     convention = Base.metadata.naming_convention
     assert convention["ck"] == "ck_%(table_name)s_%(constraint_name)s"
     assert convention["pk"] == "pk_%(table_name)s"
+
+
+def test_enum_column_emits_check_constraint():
+    # ADR-0011: enforcement must live in the database. Enums use VARCHAR + CHECK,
+    # not native Postgres ENUM. This test verifies the CHECK is actually emitted
+    # — `create_constraint=True` is required in SQLAlchemy 2.0 and must not be
+    # removed without updating this test.
+    metadata = MetaData(naming_convention=Base.metadata.naming_convention)
+    test_table = Table(
+        "test_enum_table",
+        metadata,
+        Column("id", Integer, primary_key=True),
+        Column("domain", enum_column(Domain, "domain")),
+    )
+    # Compile DDL under PostgreSQL dialect to verify CHECK is emitted.
+    ddl = str(CreateTable(test_table).compile(dialect=postgresql.dialect()))
+    # Verify CHECK constraint is present with domain's literal values.
+    assert "CHECK" in ddl
+    assert "movie" in ddl
+    assert "music" in ddl
+    assert "book" in ddl
+    assert "restaurant" in ddl
+    assert "recipe" in ddl

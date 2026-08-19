@@ -9,6 +9,9 @@ trade-off accepted. Kept honest — the admitted costs are the useful part.
 
 **Currently loaded re-ranker: none.** Phase 0 training has not been run yet.
 
+Phase 1 is live and serving rankings by raw ANN cosine similarity, reported as
+`cosine_v0_untrained` (ADR-0014). That is not a model and is not recorded as one below.
+
 | Field | Value |
 |---|---|
 | Artifact | — |
@@ -279,3 +282,60 @@ session start when compose is already running. Reconsider if the CI service bloc
 **Cost accepted.** Tests now require Docker running locally — `pytest` on a clean checkout fails
 until `docker compose up -d`. The failure message should say so rather than surfacing a raw
 connection error.
+
+## ADR-0013 — A bundled starter catalog, so the pipeline runs with no API keys — *2026-08-19*
+
+**Decision.** Ship a 69-item catalog across all five domains as JSON in the repo
+(`backend/app/ingestion/data/seed_catalog.json`), ingested idempotently at every development boot.
+It is a catalog *source*, normalizing to the same `CatalogRecord` the upstream clients will produce,
+and it replaces nothing below that boundary.
+
+**Context.** Slice 1C is the TMDB / Spotify / Google Books / Yelp clients, and it is blocked on
+credentials. Phase 1 cannot embed items it does not have, so 1D, 1E and 1F were all blocked behind
+a dependency that no amount of work resolves. Splitting the slice along the `CatalogRecord`
+boundary unblocks everything downstream immediately.
+
+**Why this is better than waiting, not merely faster.** The embedding, retrieval, taste-vector and
+ranking layers are now runnable and testable end to end from a clean checkout with no credentials
+at all. A reviewer can clone the repo, run `docker compose up -d`, and see real recommendations.
+Had 1C been built first, every layer above it would have been untestable without a keyring.
+
+**Cost accepted.** The catalog is small and hand-written, so retrieval quality on it is not
+evidence of retrieval quality at scale — 15 films is not a corpus. It is a fixture for making the
+pipeline real, not a benchmark. Any measured number quoted from it should say so.
+
+**Sequencing.** The upstream clients remain slice 1C and are still owed. When they land they add
+sources; they do not change the pipeline, because everything downstream consumes `CatalogRecord`.
+
+---
+
+## ADR-0014 — Phase 1 ships ranked by cosine, and says so — *2026-08-19*
+
+**Decision.** `GET /api/v1/recommendations` ranks by raw ANN cosine similarity, behind a `Ranker`
+protocol, reporting `model_version: "cosine_v0_untrained"`. A cold account is served an
+unpersonalized rail reporting `cold_start_v0`.
+
+**Context.** `ARCHITECTURE.md` defines Phase 1 as "ANN retrieval re-ranked by the Phase 0
+artifact". `ml/` is empty and ADR-0000 records no trained re-ranker. The slice 1A design spec
+already flagged this and named the two options: wait on Phase 0 training, or ship ranked by raw
+cosine with the re-ranker slotting in behind the same interface later. This is the second.
+
+**Why the version string is the load-bearing part.** `docs/API_SPEC.md` returns `model_version`
+so that a client — or a screenshot in an interview — can say which model produced a given ranking.
+The failure mode being avoided is a placeholder that is later mistaken for a real result. A ranking
+served today is permanently labelled as having come from no learned model.
+
+**Known limitation, found in live testing.** Cosine over item *descriptions* matches on topic more
+than on mood. A user who loves *Music for Airports* (slow, calm, ambient) is served *Whiplash*
+(loud, aggressive) near the top of their film rail, because both texts are about music. The shared
+space is behaving correctly; it was asked for semantic similarity, and mood is only part of
+semantics. This is precisely the gap the learned re-ranker exists to close: cosine is a retrieval
+signal, not a ranking one. It is recorded here rather than papered over by tuning the description
+text until the demo looks good.
+
+**Cost accepted.** Until Phase 0 training runs, recommendation *quality* is unevaluated and
+unevaluable — there is no NDCG@10 to quote, and ADR-0000 stays empty. What Phase 1 demonstrates is
+that the mechanism works: a rating in one domain measurably moves another domain's rail. That is a
+weaker claim than "the recommendations are good", and it should be stated as the weaker claim.
+
+---

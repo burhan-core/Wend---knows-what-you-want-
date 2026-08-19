@@ -14,9 +14,31 @@ recommender: embeddings, changepoint detection, contextual bandits, and a learne
 
 ## Current status
 
-**Phase 0 — scaffolding and toolchain.** No recommendation algorithm is live yet. The running
-API reports its phase at `GET /health`, and `docs/DECISIONS.md` is the authoritative log of what
-is implemented and what any loaded model was trained on.
+**Phase 1 — one shared embedding space, taste vectors, and ANN retrieval.** Rating something in
+one domain measurably moves the rails in the others. The running API reports its phase at
+`GET /health`, and `docs/DECISIONS.md` is the authoritative log of what is implemented and what
+any loaded model was trained on.
+
+What is live:
+
+| | |
+|---|---|
+| `POST /api/v1/events` | log a rating, with an optional mood check-in |
+| `GET /api/v1/items/search` | local catalog search, backing the manual log flow |
+| `GET /api/v1/recommendations` | ANN retrieval against your taste vector, one domain at a time |
+| `POST /api/v1/recommendations/{rec_id}/feedback` | logged now; becomes the bandit reward in Phase 3 |
+| `GET /api/v1/dashboard` | rails, mood state, and an inert drift panel, in one round trip |
+
+What is **not** live, stated plainly:
+
+- **No trained re-ranker.** Phase 0 training has not been run, so ranking is raw cosine and says
+  so in every response's `model_version` (ADR-0014). Recommendation *quality* is therefore
+  unevaluated — there is no NDCG@10 to quote yet.
+- **No changepoint detection or taste clusters.** That is Phase 2; `drift` is returned inert.
+- **No contextual bandit.** That is Phase 3; feedback is recorded but not yet acted on.
+- **No upstream catalog clients.** TMDB/Spotify/Books/Yelp are slice 1C and need API keys. Until
+  then a 69-item catalog ships with the repo (ADR-0013), which is what lets everything above run
+  from a clean checkout with no credentials.
 
 ## Requirements
 
@@ -58,6 +80,12 @@ cd frontend && npm test
 ```
 
 Every phase is test-first: its tests are written and failing before its implementation exists.
+
+Five tests are marked `slow` because they load the real 420MB encoder to check the claim ADR-0004
+actually makes — that a film and a novel about the same thing land near each other, and that a
+mellow record sits nearer a quiet film than a loud one *across* the domain boundary. Skip them with
+`-m "not slow"`; do not delete them, because nothing else in the suite can verify that the shared
+space is shared.
 
 ## Environment variables
 

@@ -101,6 +101,24 @@ class VectorStore:
         )
         return len(points)
 
+    async def fetch_vectors(self, item_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[float]]:
+        """Look up stored vectors by item id.
+
+        The taste vector is an aggregate of items the user has already rated, so
+        it needs their vectors back rather than a similarity search. Items with no
+        point - never embedded, or embedded since invalidated - are simply absent
+        from the result; the caller decides what to do about a gap.
+        """
+        if not item_ids:
+            return {}
+        points = await self._client.retrieve(
+            collection_name=self._collection,
+            ids=[str(item_id) for item_id in item_ids],
+            with_vectors=True,
+            with_payload=False,
+        )
+        return {uuid.UUID(str(point.id)): list(point.vector) for point in points}
+
     async def search(
         self,
         vector: list[float],

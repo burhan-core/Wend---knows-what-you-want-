@@ -14,6 +14,7 @@ from app.api.router import api_router
 from app.config import get_settings
 from app.db.seed import ensure_seeded_user
 from app.db.session import dispose_engine, get_engine
+from app.ingestion.seed_catalog import ingest_seed_catalog
 
 # Bumped as each phase lands, and asserted by tests, so the running service can
 # never be ambiguous about which algorithm phase it implements (spec Section 6).
@@ -24,6 +25,9 @@ async def seed_if_development(session: AsyncSession) -> None:
     """Extracted so the environment gate itself is testable."""
     if get_settings().wend_env == "development":
         await ensure_seeded_user(session)
+        # The bundled catalog, so a clean checkout has something to recommend
+        # from without any API keys. Idempotent, hence safe at every boot.
+        await ingest_seed_catalog(session)
 
 
 @asynccontextmanager

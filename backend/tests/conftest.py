@@ -202,6 +202,29 @@ async def identity_client(db_session):
 
 
 @pytest_asyncio.fixture
+async def client(db_session):
+    """The real app, with only the database session swapped for the rolled-back one.
+
+    Deliberately not a second throwaway app like `identity_client`: from slice 1B
+    onward there is a real HTTP surface, and the routers, exception handlers and
+    prefixes are part of what these tests exist to cover.
+    """
+    from httpx import ASGITransport, AsyncClient
+
+    from app.db.session import get_session
+    from app.main import app
+
+    async def _override_session():
+        yield db_session
+
+    app.dependency_overrides[get_session] = _override_session
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as http_client:
+        yield http_client
+    app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture
 async def db_session(db_engine, _schema) -> AsyncGenerator[AsyncSession, None]:
     """A session inside a transaction that is always rolled back.
 

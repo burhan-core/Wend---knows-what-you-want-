@@ -33,3 +33,6 @@ ml/data/
 Thumbs.db
 .idea/
 .vscode/
+
+# Personal engineering journal - notes for interviews, not part of the project
+PROBLEMS.md

@@ -339,3 +339,67 @@ that the mechanism works: a rating in one domain measurably moves another domain
 weaker claim than "the recommendations are good", and it should be stated as the weaker claim.
 
 ---
+
+## ADR-0015 — The changepoint detector runs on events, not on the taste vector — *2026-08-19*
+
+**Decision.** BOCPD runs over the sequence of item embeddings the user rated, PCA-reduced to 8
+dimensions. The taste-vector trajectory is projected to 2D and drawn in the drift panel, but it is
+not the series the detector tests.
+
+**Context.** ARCHITECTURE.md and ADR-0010 both describe BOCPD "over the taste-vector time series",
+and that is the reading this ADR overrides. The taste vector is a running weighted combination of
+everything rated so far: consecutive values are heavily autocorrelated, and the step between them
+shrinks mechanically as the event count grows. BOCPD's model assumes observations are i.i.d.
+*within* a regime. Fed a smoothed series it reports changepoints that are artifacts of the
+smoothing, and it grows steadily **less** sensitive the longer someone uses the product — the exact
+opposite of what a product claiming to notice change should do.
+
+Item embeddings are the right observation: one roughly-i.i.d. draw per event from whatever the user
+is into at that moment. A changepoint in that series means "they started liking different things",
+which is the question actually being asked.
+
+**ADR-0010 is still honoured.** Its constraint is that seed events are excluded from the series;
+that holds for both the detected series and the drawn trajectory, and there is an enforcement test
+(`TestSeedExclusion`) asserting the signup burst does not fire a changepoint.
+
+**Observations are standardized first.** The Normal-Inverse-Gamma prior is written for
+unit-variance data; PCA of a 768-dim embedding lands near 0.03, on which scale a twenty-sigma shift
+is 0.6 prior sigmas and the detector correctly finds nothing surprising on entirely the wrong
+scale. Scale is estimated from the median absolute consecutive difference, **not** the standard
+deviation — the latter is inflated by the very shift being detected, which would make large changes
+progressively harder to detect than small ones.
+
+**Cost accepted.** The hazard rate (1/60) is an unmeasured prior, in the same category as
+ADR-0010's k = 15: a single constant with a clear meaning, tunable against synthetic personas once
+those exist. Until then it is asserted, not established. Separately, the detector needs roughly
+thirty events per regime, and the bundled catalog (ADR-0013) is too small to reach that with real
+data — Phase 2 is verified against synthetic items with known structure, and a live demonstration
+waits on the upstream catalogs in slice 1C.
+
+---
+
+## ADR-0016 — Event times use clock_timestamp(), not now() — *2026-08-19*
+
+**Decision.** `events.timestamp` and `recommendations.shown_at` default to `clock_timestamp()`.
+
+**Context.** Postgres freezes `now()` at the start of the enclosing transaction. Every row written
+in one transaction therefore received a byte-identical timestamp, and the time-ordered read the
+drift service performs fell back to its tiebreak — a random uuid4 primary key — which shuffled the
+series the changepoint detector was trying to find structure in.
+
+**Why this is not merely tidiness.** In ordinary use one request logs one event and the defect is
+invisible. It bites precisely where batches occur, which is where the time series matters most:
+ADR-0010's onboarding picks, and the Spotify listening-history import. Either would collapse an
+entire history into a single instant, and the failure is silent — no error, just an ordering that
+is quietly meaningless.
+
+**Cost accepted.** `clock_timestamp()` is not transaction-consistent, so two rows written
+microseconds apart in one transaction are genuinely ordered rather than tied. That is the intended
+behaviour here: these columns record *when something happened*, not when a unit of work began.
+Columns where transaction consistency is the correct semantics — `users.created_at`,
+`items.last_updated` — deliberately keep `now()`.
+
+A regression test asserts that rows written inside one transaction receive distinct, increasing
+timestamps.
+
+---

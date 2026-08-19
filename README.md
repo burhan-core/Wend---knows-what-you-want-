@@ -14,8 +14,9 @@ recommender: embeddings, changepoint detection, contextual bandits, and a learne
 
 ## Current status
 
-**Phase 1 — one shared embedding space, taste vectors, and ANN retrieval.** Rating something in
-one domain measurably moves the rails in the others. The running API reports its phase at
+**Phase 2 — changepoint detection and taste modes, on top of Phase 1.** Rating something in one
+domain measurably moves the rails in the others, and the system tries to tell a genuine change in
+taste from ordinary noise. The running API reports its phase at
 `GET /health`, and `docs/DECISIONS.md` is the authoritative log of what is implemented and what
 any loaded model was trained on.
 
@@ -27,15 +28,20 @@ What is live:
 | `GET /api/v1/items/search` | local catalog search, backing the manual log flow |
 | `GET /api/v1/recommendations` | ANN retrieval against your taste vector, one domain at a time |
 | `POST /api/v1/recommendations/{rec_id}/feedback` | logged now; becomes the bandit reward in Phase 3 |
-| `GET /api/v1/dashboard` | rails, mood state, and an inert drift panel, in one round trip |
+| `GET /api/v1/dashboard` | rails, mood state, and the drift panel, in one round trip |
+| `GET /api/v1/taste/drift` | the taste trajectory in 2D, with changepoints flagged |
 
 What is **not** live, stated plainly:
 
 - **No trained re-ranker.** Phase 0 training has not been run, so ranking is raw cosine and says
   so in every response's `model_version` (ADR-0014). Recommendation *quality* is therefore
   unevaluated — there is no NDCG@10 to quote yet.
-- **No changepoint detection or taste clusters.** That is Phase 2; `drift` is returned inert.
 - **No contextual bandit.** That is Phase 3; feedback is recorded but not yet acted on.
+- **Changepoint detection is not demonstrable on the bundled catalog.** It needs roughly thirty
+  events per regime and the seed catalog has fifteen films, so Phase 2 is verified against
+  synthetic items with known structure (ADR-0015). A live demo waits on the upstream catalogs.
+- **Two constants are unmeasured priors and say so**: ADR-0010's seed half-life (k = 15) and the
+  changepoint hazard rate (1/60). Both are tunable against synthetic personas once those exist.
 - **No upstream catalog clients.** TMDB/Spotify/Books/Yelp are slice 1C and need API keys. Until
   then a 69-item catalog ships with the repo (ADR-0013), which is what lets everything above run
   from a clean checkout with no credentials.

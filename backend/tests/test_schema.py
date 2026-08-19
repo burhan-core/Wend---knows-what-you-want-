@@ -7,7 +7,7 @@ domains would erode it silently." These tests are what make that true.
 import uuid
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
 from app.models import Event, Item, Recommendation, User
@@ -236,3 +236,76 @@ async def test_mood_tag_is_nullable(db_session):
     db_session.add(event)
     await db_session.flush()
     assert event.mood_tag is None
+
+
+class TestTimestampsWithinOneTransaction:
+    """Regression: events written in one transaction must be orderable.
+
+    Postgres freezes now() at the start of the transaction, so a batch write
+    stamps every row with a byte-identical time. The Phase 2 changepoint detector
+    reads events in time order, and identical timestamps push the tiebreak onto a
+    random uuid4 primary key - which shuffles the very series it is looking for
+    structure in. This is not hypothetical: ADR-0010 onboarding picks and the
+    Spotify history import both write batches.
+    """
+
+    async def test_events_in_one_transaction_get_distinct_timestamps(self, db_session):
+        from app.models import Event, Item, User
+        from app.models.enums import Domain, Rating
+
+        user = User()
+        item = Item(domain=Domain.MOVIE, title="T", external_id="clock:1")
+        db_session.add_all([user, item])
+        await db_session.flush()
+
+        events = [
+            Event(
+                user_id=user.user_id,
+                domain=Domain.MOVIE,
+                item_id=item.item_id,
+                rating=Rating.LOVED,
+            )
+            for _ in range(5)
+        ]
+        for event in events:
+            db_session.add(event)
+            await db_session.flush()
+        for event in events:
+            await db_session.refresh(event)
+
+        stamps = [event.timestamp for event in events]
+        assert len(set(stamps)) == len(stamps), "now() would collapse these to one instant"
+        assert stamps == sorted(stamps), "timestamps must advance with insertion order"
+
+    async def test_recommendations_in_one_transaction_get_distinct_timestamps(self, db_session):
+        """A whole rail is logged in one transaction; now() would erase the order
+        the rows were served in."""
+        from app.models import Recommendation, User
+        from app.models.enums import Domain
+
+        user = User()
+        db_session.add(user)
+        await db_session.flush()
+        item = await db_session.scalar(select(Item).limit(1))
+        if item is None:
+            item = Item(domain=Domain.MOVIE, title="R", external_id="clock:2")
+            db_session.add(item)
+            await db_session.flush()
+
+        rows = []
+        for rank in range(4):
+            row = Recommendation(
+                user_id=user.user_id,
+                domain=Domain.MOVIE,
+                item_id=item.item_id,
+                score=0.5,
+                rank=rank + 1,
+            )
+            db_session.add(row)
+            await db_session.flush()
+            rows.append(row)
+        for row in rows:
+            await db_session.refresh(row)
+
+        stamps = [row.shown_at for row in rows]
+        assert len(set(stamps)) == len(stamps)

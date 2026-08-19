@@ -20,7 +20,7 @@ from app.ingestion.seed_catalog import ingest_seed_catalog
 
 # Bumped as each phase lands, and asserted by tests, so the running service can
 # never be ambiguous about which algorithm phase it implements (spec Section 6).
-CURRENT_PHASE = 1
+CURRENT_PHASE = 2
 
 
 async def seed_if_development(session: AsyncSession) -> None:

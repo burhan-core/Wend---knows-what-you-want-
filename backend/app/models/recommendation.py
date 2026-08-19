@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, func
+from sqlalchemy import DateTime, Float, ForeignKey, Integer, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -24,7 +24,12 @@ class Recommendation(Base):
     # Position shown; position bias matters when this becomes training data.
     rank: Mapped[int] = mapped_column(Integer, nullable=False)
     shown_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        DateTime(timezone=True),
+        # clock_timestamp() for the same reason as events.timestamp: a whole
+        # rail is logged in one transaction, and now() would stamp every row in
+        # it with the same instant, erasing the order they were served in.
+        server_default=text("clock_timestamp()"),
+        nullable=False,
     )
     # Null means shown but not yet acted on - not the same as a skip.
     feedback: Mapped[RecFeedback | None] = mapped_column(

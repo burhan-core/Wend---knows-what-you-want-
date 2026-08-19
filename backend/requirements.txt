@@ -19,6 +19,10 @@ sentence-transformers==3.3.1
 lightgbm==4.5.0
 numpy==2.2.1
 scikit-learn==1.6.0
+# Declared explicitly rather than relied on transitively via scikit-learn:
+# app/services/changepoint.py imports scipy.special directly, and a dependency
+# you import is one you own, whatever else happens to pull it in.
+scipy==1.18.0
 
 # LLM: narrow use only (explanations + persona generation)
 anthropic==0.42.0

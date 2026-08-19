@@ -23,6 +23,7 @@ from app.api.schemas import (
 from app.db.session import get_session
 from app.models import Item
 from app.models.enums import Domain
+from app.services.drift import compute_drift
 from app.services.mood import current_mood
 from app.services.recommendations import recommend
 
@@ -68,6 +69,7 @@ async def get_dashboard(
             )
         )
 
+    drift = await compute_drift(session, user_id)
     return DashboardResponse(
         mood_state=MoodStateResponse(
             dominant=mood.dominant,
@@ -75,7 +77,9 @@ async def get_dashboard(
             sampled_events=mood.sampled_events,
         ),
         rails=rails,
-        # Inert until Phase 2, and reported as inert rather than omitted, so the
-        # client renders the panel now and the values start moving later.
-        drift=DriftResponse(),
+        drift=DriftResponse(
+            changepoint_detected=drift.detected,
+            last_changepoint_at=drift.last_changepoint_at,
+            active_cluster=drift.active_cluster,
+        ),
     )

@@ -122,3 +122,29 @@ class DashboardResponse(BaseModel):
     mood_state: MoodStateResponse
     rails: list[Rail] = Field(default_factory=list)
     drift: DriftResponse = Field(default_factory=DriftResponse)
+
+
+class DriftPointResponse(BaseModel):
+    t: datetime
+    x: float
+    y: float
+    is_changepoint: bool
+
+
+class DriftChangepointResponse(BaseModel):
+    t: datetime
+    probability: float
+    summary: str
+
+
+class TasteDriftResponse(BaseModel):
+    """The trajectory behind the drift panel.
+
+    Returns an empty `points` array rather than an error when there is not yet
+    enough history (docs/API_SPEC.md): a new account is a normal state, not a
+    failure the client should have to render differently.
+    """
+
+    projection: str
+    points: list[DriftPointResponse] = Field(default_factory=list)
+    changepoints: list[DriftChangepointResponse] = Field(default_factory=list)

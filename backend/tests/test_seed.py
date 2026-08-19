@@ -3,14 +3,14 @@
 import uuid
 
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.seed import ensure_seeded_user
 from app.db.session import get_engine
 from app.main import app
-from app.models import User
+from app.models import Item, User
 
 
 async def test_it_creates_the_seeded_user(db_session):
@@ -52,8 +52,15 @@ async def test_the_app_lifespan_actually_seeds_the_user(monkeypatch):
     does NOT run).
 
     The lifespan commits for real against the live engine -- not inside db_session's
-    rolled-back transaction -- so the row is deleted afterwards to avoid leaking into
-    other tests in this session.
+    rolled-back transaction -- so everything it writes is deleted afterwards to avoid
+    leaking into other tests in this session.
+
+    That cleanup must be kept in step with what the lifespan actually does. It
+    originally removed only the seeded user; slice 1C added ingest_seed_catalog to the
+    same startup hook and left 69 committed items behind, which surfaced later as
+    unrelated search tests finding one more "Blade Runner" than their own fixture
+    created -- an order-dependent failure whose cause is nowhere near its symptom.
+    If the lifespan gains another write, extend _undo_lifespan_writes with it.
     """
     monkeypatch.setattr(get_settings(), "wend_env", "development", raising=False)
     user_id = uuid.UUID(get_settings().wend_seeded_user_id)
@@ -64,8 +71,14 @@ async def test_the_app_lifespan_actually_seeds_the_user(monkeypatch):
             seeded = await session.get(User, user_id)
             assert seeded is not None
     finally:
-        async with AsyncSession(get_engine()) as session:
-            seeded = await session.get(User, user_id)
-            if seeded is not None:
-                await session.delete(seeded)
-                await session.commit()
+        await _undo_lifespan_writes(user_id)
+
+
+async def _undo_lifespan_writes(user_id: uuid.UUID) -> None:
+    """Remove everything app.main.lifespan commits, in FK-safe order."""
+    async with AsyncSession(get_engine()) as session:
+        await session.execute(delete(Item).where(Item.external_id.like("seed:%")))
+        seeded = await session.get(User, user_id)
+        if seeded is not None:
+            await session.delete(seeded)
+        await session.commit()

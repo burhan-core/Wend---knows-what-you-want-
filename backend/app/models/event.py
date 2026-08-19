@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, func, text
+from sqlalchemy import DateTime, ForeignKey, Index, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -26,7 +26,19 @@ class Event(Base):
     domain: Mapped[Domain] = mapped_column(enum_column(Domain, "domain"), nullable=False)
     item_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("items.item_id"), nullable=False)
     timestamp: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
+        DateTime(timezone=True),
+        # clock_timestamp(), NOT now(). Postgres freezes now() at the start of
+        # the transaction, so every event written in one transaction gets a
+        # byte-identical timestamp. That is fatal here rather than untidy: the
+        # Phase 2 changepoint detector reads events in time order, and identical
+        # timestamps make the tiebreak a random uuid4 primary key - which
+        # shuffles the series it is trying to find structure in. It bites
+        # wherever events arrive in batches: ADR-0010 onboarding picks, and the
+        # Spotify history import. clock_timestamp() advances within the
+        # transaction and is the only one of the two that means "when this
+        # happened" rather than "when this unit of work began".
+        server_default=text("clock_timestamp()"),
+        nullable=False,
     )
     rating: Mapped[Rating] = mapped_column(enum_column(Rating, "rating"), nullable=False)
     # Null is meaningful: the user skipped the check-in.

@@ -1,7 +1,9 @@
 """Wend API entrypoint.
 
-Currently implemented: Phase 0 (scaffolding + toolchain). No recommendation
-algorithm is live yet; see docs/DECISIONS.md for the phase log.
+Currently implemented: Phase 1 - items embedded into one shared space, a taste
+vector as a weighted combination of rated items, and ANN retrieval. The Phase 0
+re-ranker artifact does not exist yet, so ranking is raw cosine and says so in
+model_version; see docs/DECISIONS.md for the phase log.
 """
 
 from contextlib import asynccontextmanager
@@ -18,7 +20,7 @@ from app.ingestion.seed_catalog import ingest_seed_catalog
 
 # Bumped as each phase lands, and asserted by tests, so the running service can
 # never be ambiguous about which algorithm phase it implements (spec Section 6).
-CURRENT_PHASE = 0
+CURRENT_PHASE = 1
 
 
 async def seed_if_development(session: AsyncSession) -> None:

@@ -10,7 +10,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.enums import Domain, EventSource, MoodTag, Rating
+from app.models.enums import Domain, EventSource, MoodTag, Rating, RecFeedback
 
 
 class EventCreate(BaseModel):
@@ -61,3 +61,64 @@ class ItemSummary(BaseModel):
 
 class ItemSearchResponse(BaseModel):
     items: list[ItemSummary] = Field(default_factory=list)
+
+
+class RecommendedItem(BaseModel):
+    rec_id: uuid.UUID
+    item_id: uuid.UUID
+    title: str
+    score: float
+    rank: int
+    why: str | None = None
+
+
+class RecommendationsResponse(BaseModel):
+    domain: Domain
+    # Returned deliberately: a client - or a screenshot in an interview - should
+    # be able to say which model produced a given ranking (docs/API_SPEC.md).
+    model_version: str
+    items: list[RecommendedItem] = Field(default_factory=list)
+
+
+class FeedbackRequest(BaseModel):
+    feedback: RecFeedback
+
+
+class FeedbackResponse(BaseModel):
+    rec_id: uuid.UUID
+    feedback: RecFeedback
+
+
+class MoodStateResponse(BaseModel):
+    dominant: MoodTag | None
+    confidence: float
+    sampled_events: int
+
+
+class RailItem(BaseModel):
+    item_id: uuid.UUID
+    title: str
+    why: str | None = None
+    image_url: str | None = None
+    rec_id: uuid.UUID
+
+
+class Rail(BaseModel):
+    domain: Domain
+    items: list[RailItem] = Field(default_factory=list)
+
+
+class DriftResponse(BaseModel):
+    """Inert until Phase 2 (docs/API_SPEC.md). Present in the contract from the
+    start so the client renders the panel now and the values start moving later,
+    rather than the shape changing under a shipped frontend."""
+
+    changepoint_detected: bool = False
+    last_changepoint_at: datetime | None = None
+    active_cluster: int = 0
+
+
+class DashboardResponse(BaseModel):
+    mood_state: MoodStateResponse
+    rails: list[Rail] = Field(default_factory=list)
+    drift: DriftResponse = Field(default_factory=DriftResponse)

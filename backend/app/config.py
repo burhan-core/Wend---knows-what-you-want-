@@ -21,7 +21,10 @@ class Settings(BaseSettings):
     spotify_client_id: str = ""
     spotify_client_secret: str = ""
     google_books_api_key: str = ""
-    yelp_api_key: str = ""
+    # Restaurants come from Google Places, not Yelp: Yelp barely covers India or
+    # Kuwait (ADR-0021). Kept separate from the Books key because Places must be
+    # enabled and billed on its own.
+    google_places_api_key: str = ""
 
     # LLM: narrow use only, never the recommender
     anthropic_api_key: str = ""

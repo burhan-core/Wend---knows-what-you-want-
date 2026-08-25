@@ -403,3 +403,213 @@ A regression test asserts that rows written inside one transaction receive disti
 timestamps.
 
 ---
+
+## ADR-0017 — Slice 1C begins: the TMDB films client — *2026-08-25*
+
+**Decision.** The first of the four upstream catalog clients ADR-0013 deferred is live:
+`app/ingestion/tmdb.py` fetches popular films from TMDB and normalizes each to the same
+`CatalogRecord` the seed catalog produces. It is exercised entirely against `httpx.MockTransport`,
+so the test suite still runs from a clean checkout with no key and no network. Live ingestion is an
+explicit script — `scripts/ingest_tmdb.py` — not a boot hook.
+
+**Context.** ADR-0013 split slice 1C off along the `CatalogRecord` boundary and shipped a bundled
+catalog so everything downstream could be built and tested without credentials. A TMDB v4 Read
+Access Token is now available, which unblocks the films half of 1C. Nothing below the boundary
+changes: the client is a new *source*, and `upsert_items` — with its idempotency and
+`(domain, external_id)` key — is reused unchanged.
+
+**Three choices worth recording.**
+
+- **Genre ids are resolved to names before embedding.** `/movie/popular` returns numeric
+  `genre_ids`; the client fetches `/genre/movie/list` once, caches it, and maps to names. The shared
+  encoder reads meaning, and `878` carries none — an unmapped id is dropped, never guessed.
+- **A script, not a boot hook.** The seed catalog ingests at every dev boot because it is bundled,
+  offline and instant. A live upstream fetch is none of those; making `uvicorn --reload` depend on
+  TMDB would be slow, flaky, and a waste of rate limit. Refreshing from TMDB is a deliberate act
+  (and, later, the `infra/` cron).
+- **One retry on 429, then raise.** TMDB throttles with `429 + Retry-After`; a single retry turns a
+  transient throttle into a pause rather than a failed ingest. A 401 (bad key) is not retried — it
+  fails loudly, because retrying a bad credential only delays the real diagnosis.
+
+**Cost accepted.** Popularity-ordered ingestion is a convenience sample, not a representative
+catalog: it over-weights recent blockbusters and says nothing about the long tail. It is the right
+*first* fill — enough real films to make retrieval quality observable — but "ranked from TMDB
+popular" is not "ranked from a representative film corpus", and any quality number measured on it
+should say so, exactly as ADR-0013 requires of the seed.
+
+**Still owed in 1C.** Spotify, Google Books and Yelp clients (each blocked on its own credential),
+and the recipe source. When they land they add sources; they do not touch the pipeline.
+
+---
+
+## ADR-0018 — Slice 1C, music: the Spotify client, app-token auth and genre enrichment — *2026-08-25*
+
+**Decision.** `app/ingestion/spotify.py` ingests new-release albums from Spotify into the music
+domain, normalized to `CatalogRecord`, on demand via `scripts/ingest_spotify.py`. It authenticates
+with the **Client Credentials** flow and enriches genres from the artist. Tested entirely against
+`httpx.MockTransport`; no key, no network.
+
+**Auth: Client Credentials, not a user token — and why it matters.** Spotify issues two very
+different kinds of token. The web console's "Get Token" button, and the authorization-code flow,
+produce a *user-scoped* token: it can read `/v1/me`, it expires in about an hour, and it cannot be
+refreshed without the app's secret. That is the wrong credential for catalog ingestion, which is
+app-level and must not depend on any person being signed in. The right one is the Client
+Credentials flow: the app POSTs its **client id + secret** (HTTP Basic) to `accounts.spotify.com`
+and gets back a short-lived *app* token, cached for the ingest and re-minted next run. So `.env`
+holds `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET`, never a bearer token. (During development a
+user access token was offered as "the Spotify key"; it was declined for exactly this reason and not
+stored.)
+
+**Genres come from the artist, so the client enriches.** A Spotify album carries its artists' ids
+and names but not their genres — genres live on the full artist object. The client pulls a page of
+albums, collects the artist ids, batch-fetches `/v1/artists` (50 per call), and unions the genres
+onto each album. This is the structural analog of ADR-0017's TMDB genre map. It is not optional
+polish: an album has no synopsis, so without genres a music record embeds from title + artist +
+year alone, which barely locates it in the shared space that is the whole product.
+
+**Cost accepted.** Two, both honest. *New releases is a convenience sample* skewed to this month's
+pop — the same class of cost as TMDB "popular" (ADR-0017), and any quality number off it must say
+so. And *genre-less artists yield thin text*: a brand-new artist Spotify has not yet tagged
+produces a record with an empty genre list and a correspondingly weak embedding. Both are tunable
+later — a broader seeding strategy (categories, search over a curated query set) and, eventually,
+audio-feature-derived descriptors — and neither blocks the pipeline.
+
+**Still owed in 1C.** Google Books and Yelp clients, and the recipe source.
+
+**Superseded as the live music source by ADR-0019.** The client is correct and kept, but Spotify's
+Web API turned out to require the app owner to hold Premium, so music ingests from MusicBrainz
+instead. The Spotify code stays behind its tests, ready if a Premium-owned app is ever supplied.
+
+---
+
+## ADR-0019 — Spotify's Web API requires the app owner to have Premium; music ingests from MusicBrainz — *2026-08-25*
+
+**Decision.** The live music source is **MusicBrainz** (`app/ingestion/musicbrainz.py`), not Spotify.
+The Spotify client (ADR-0018) is kept, correct and tested, but is not the source that fills the
+music domain, because its live path is walled off behind a subscription the project does not have.
+
+**What we found.** With valid `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET`, the Client Credentials
+token exchange *succeeds* — a real app token comes back — but every Web API data endpoint
+(`/search`, `/artists`, `/browse/new-releases`, all of them) answers `403` with the body:
+*"Active premium subscription required for the owner of the app."* This is a 2025 Spotify policy:
+the account that owns the developer app must hold an active Premium subscription before the Web API
+returns any data to a client-credentials token. It is not a bug, a scope error, or a fixable
+configuration — it is an account-tier gate on the owner, and the project's account is on the free
+tier. ADR-0018's design was sound; the platform moved the goalposts.
+
+**Why MusicBrainz.** It is free, open, and unauthenticated — no owner subscription, no key, no
+per-app gate that a policy change can close. It also happens to make a *better* music seed than
+Spotify's new-releases would have: instead of this month's pop, a spread of genre searches
+(`tag:jazz AND primarytype:album`, `tag:rock …`, eight in all) pulls a cross-style catalog, which is
+what a taste system wants. And genres need no enrichment call — a release-group search result
+already carries folksonomy `tags`, so records are substantive (128–159 char embedding text on real
+data) from a single request per page.
+
+**Two constraints it imposes, both handled in the client.**
+
+- **A descriptive User-Agent is mandatory.** MusicBrainz blocks requests that do not identify the
+  application; the client sets one on every request and refuses to construct without it.
+- **One request per second.** Exceeding it earns a `503`. The client paces itself between requests
+  (never before the first) and backs off once on `503`, mirroring the other clients' 429 handling.
+
+**A note on genre ordering, kept honest.** Tags are ordered by vote count, then name. The *search*
+endpoint returns those counts uniformly as 1, so in practice the order there is alphabetical — still
+deterministic, which is the property that matters (an item's embedding text must not change just
+because tags came back reordered). The count ordering becomes meaningful only against endpoints that
+return real vote tallies; the code is ready for that without change.
+
+**Cost accepted.** Genre-search results are ranked by MusicBrainz's text relevance, not by any notion
+of popularity or quality, so this is a broad sample, not a curated one — the same honesty ADR-0013
+and ADR-0017 demand: a quality number measured on it must say what catalog produced it.
+
+**Still owed in 1C.** Google Books and Yelp clients, and the recipe source.
+
+---
+
+## ADR-0020 — Slice 1C, books: Google Books, and why books are the richest domain — *2026-08-26*
+
+**Decision.** `app/ingestion/googlebooks.py` ingests volumes from Google Books into the books
+domain, on demand via `scripts/ingest_googlebooks.py`. Structurally the simplest client so far: one
+GET per page, the key as a query parameter, no token exchange and no enrichment call.
+
+**Why books matter disproportionately to the shared space.** ADR-0004's premise is that a film and a
+novel about the same thing land near each other. That only works if both are *described* in
+comparable prose. Films have synopses (ADR-0017) and music has only genre tags (ADR-0019), but a book
+volume carries several hundred characters about what it is actually about — measured at 307–437
+characters on live data. Books are therefore the domain most likely to pull the cross-domain
+neighbourhoods into shape, and the least likely to embed thinly.
+
+**Three shape decisions.**
+
+- **Subtitles are folded into the title.** For non-fiction the subtitle carries the subject matter —
+  "Sapiens" says little, "A Brief History of Humankind" says what the book is — so it belongs in the
+  text the encoder reads.
+- **Genre breadth comes from the query set, not the response.** A `subject:fiction` search echoes
+  `Fiction` back as the only category, so eight subject queries (fiction, science, history,
+  biography, philosophy, poetry, psychology, travel) are what keep the books domain from collapsing
+  onto one shelf.
+- **The walk stops on the first empty page, not only at `totalItems`.** Google reports that count as
+  an approximation and will hand back a short or empty page well before reaching it; trusting the
+  number alone would spin.
+
+**Cost accepted.** ISBNs are stored when present but not yet used; they exist so a second book source
+could later be de-duplicated against this one. And subject-ranked results are a convenience sample in
+the same sense as ADR-0017's "popular" — fine for making the domain real, not a representative corpus.
+
+**Still owed in 1C.** Restaurants (see ADR-0021) and the recipe source.
+
+---
+
+## ADR-0021 — Restaurants come from Google Places, not Yelp — and reviews become embedding text — *2026-08-26*
+
+**Decision.** The restaurants domain is filled by **Google Places (New)**
+(`app/ingestion/googleplaces.py`), replacing the spec's assumed Yelp client, which is dropped
+unbuilt. `YELP_API_KEY` is removed from configuration in favour of `GOOGLE_PLACES_API_KEY`. Review
+text is normalized into the record and — via a new `reviews` key in `DESCRIPTIVE_KEYS` — into the
+embedding itself.
+
+**The requirement that forced this.** The system has to work in India, including very small towns,
+and in Kuwait. Yelp is effectively a North American and Western European product and does not serve
+those markets. That alone disqualifies the spec's choice.
+
+**OpenStreetMap was measured, not assumed.** It is free, unauthenticated and covers the target
+regions, so it was the obvious candidate and was tested first against live Overpass:
+
+| Location | Named restaurants | With a cuisine tag |
+|---|---|---|
+| Ponnani, Kerala (small town) | 12 | **0** |
+| Jahra, Kuwait | 56 | **2** |
+
+So OSM has *coverage* but not *content* — most entries are a name and nothing else ("Bombay Hotel",
+two tags total). A taste system cannot place a restaurant it knows only the name of, so OSM fails on
+exactly the axis that matters. Google Places covers the same towns and returns review text,
+editorial summaries and typed cuisines; it is the only source measured that satisfies both.
+
+**Reviews are the taste signal, so they are embedded.** This is the substantive modelling decision. A
+film has a synopsis and a book has a description, but a restaurant has neither: its name and category
+say what it *is* and nothing about what it is *like*. What visitors wrote is the only real signal, so
+`reviews` was added to `DESCRIPTIVE_KEYS`. The change is purely additive — verified against the seed
+catalog, where zero records carry a `reviews` key, so no existing embedding text changed.
+
+**Reviews are capped, deliberately.** At most 3 reviews of 400 characters each. Unbounded review
+prose would fill the encoder's window and crowd out cuisine, description and every other field —
+the restaurant equivalent of the CDN-host failure that `DESCRIPTIVE_KEYS` exists to prevent. Both
+numbers are **unmeasured priors**, in the same class as ADR-0010's half-life and ADR-0015's hazard
+rate, and are tunable once the restaurant rail can be scored.
+
+**Address and rating are stored but not described.** An address identifies a place and a rating
+scores it; neither is a taste. They stay in `raw_metadata`, outside `DESCRIPTIVE_KEYS`, so two
+unrelated restaurants do not look similar for sharing a city or a star count.
+
+**Cost accepted, including a licensing constraint.** Places is a paid API beyond its free monthly
+allowance — the first source in the project that is not free, and the ingest is billed per field mask,
+which is why the mask requests exactly what is embedded and nothing more. More importantly Google's
+terms permit storing `place.id` indefinitely but **not** the rest of the content beyond 30 days.
+This project therefore treats restaurant content as *refreshed, not archived*: the ingest is designed
+to be re-run on a schedule, and `upsert_items` updates rows in place rather than accumulating copies.
+That obligation belongs in `infra/`'s cron alongside the other refresh jobs, and is **not yet
+scheduled** — it is owed work, recorded here so it is not forgotten.
+
+**Still owed in 1C.** The recipe source, and the Places refresh cron above.
+
+---

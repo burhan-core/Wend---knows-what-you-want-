@@ -42,9 +42,15 @@ What is **not** live, stated plainly:
   synthetic items with known structure (ADR-0015). A live demo waits on the upstream catalogs.
 - **Two constants are unmeasured priors and say so**: ADR-0010's seed half-life (k = 15) and the
   changepoint hazard rate (1/60). Both are tunable against synthetic personas once those exist.
-- **No upstream catalog clients.** TMDB/Spotify/Books/Yelp are slice 1C and need API keys. Until
-  then a 69-item catalog ships with the repo (ADR-0013), which is what lets everything above run
-  from a clean checkout with no credentials.
+- **Upstream catalog clients are nearly complete.** Live: TMDB for films (ADR-0017), MusicBrainz for
+  music (ADR-0019, no key needed), Google Books for books (ADR-0020), and Google Places for
+  restaurants (ADR-0021). A Spotify client also exists (ADR-0018) but is not the active music source
+  — Spotify's Web API now requires the app owner to hold Premium. Only the **recipe** source is still
+  owed. Regardless of which keys you have, a 69-item catalog ships with the repo (ADR-0013), so
+  everything above runs from a clean checkout with no credentials.
+- **Restaurant content must be refreshed, not archived.** Google's terms allow storing a place id
+  indefinitely but not the rest of its content beyond 30 days, so the Places ingest is built to be
+  re-run on a schedule. That cron is **not yet scheduled** (ADR-0021).
 
 ## Requirements
 
@@ -77,6 +83,24 @@ cd frontend
 npm install
 npm run dev                 # http://localhost:3000
 ```
+
+Optional — pull real catalog items from the upstream APIs (needs the datastores up and the
+relevant keys set; `scripts/check_keys.py` reports which are loaded):
+
+```bash
+cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe scripts/check_keys.py                    # which keys load
+cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe scripts/ingest_tmdb.py --pages 5         # films       (TMDB_API_KEY)
+cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe scripts/ingest_musicbrainz.py --pages 2  # music       (no key)
+cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe scripts/ingest_googlebooks.py --pages 2  # books       (GOOGLE_BOOKS_API_KEY)
+cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe scripts/ingest_googleplaces.py           # restaurants (GOOGLE_PLACES_API_KEY)
+```
+
+Notes on the sources: music comes from MusicBrainz, which is free and needs no key (a Spotify client
+exists but Spotify now requires the app owner to hold Premium — ADR-0019). Restaurants come from
+Google Places rather than Yelp, because Yelp does not meaningfully cover India or Kuwait
+(ADR-0021); Places needs **"Places API (New)"** enabled on the Cloud project and a key permitted to
+call it, and it is the one paid source in the project. Restaurant ingestion defaults to a spread of
+Indian and Kuwaiti locations and takes `--location "Ponnani, Kerala, India"` (repeatable) for others.
 
 ## Tests
 

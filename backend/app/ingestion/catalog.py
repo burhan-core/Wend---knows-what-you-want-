@@ -27,6 +27,11 @@ DESCRIPTIVE_KEYS = (
     "overview",
     "description",
     "summary",
+    # What visitors actually said. For restaurants this is the only real taste
+    # signal - a place's name and category say what it is, reviews say what it is
+    # *like*. Sources that supply it must cap the length (see ADR-0021); unbounded
+    # review text would swamp the encoder's window and crowd out every other key.
+    "reviews",
     "subtitle",
     "genres",
     "categories",

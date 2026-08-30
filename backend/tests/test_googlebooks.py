@@ -275,3 +275,44 @@ class TestIngest:
                 sleep=_noop_sleep,
             )
         assert await db_session.scalar(select(func.count()).select_from(Item)) == 2
+
+    async def test_one_failing_query_does_not_discard_the_others(self, db_session):
+        """Observed live: Google Books answered 503 "backendFailed" on one subject
+        while others were fine, and the whole twelve-subject ingest died with it,
+        throwing away every record already fetched. A catalog fill is a batch of
+        independent searches, so one bad search costs its own results and no more."""
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            if "poetry" in request.url.params.get("q", ""):
+                return httpx.Response(503, json={"error": {"message": "backendFailed"}})
+            return _volumes_response([PERSUASION])
+
+        written = await ingest_google_books(
+            db_session,
+            api_key="k",
+            queries=["subject:fiction", "subject:poetry", "subject:history"],
+            pages=1,
+            transport=_transport(handle),
+            sleep=_noop_sleep,
+        )
+        # fiction and history each returned Persuasion; poetry failed and is skipped.
+        assert written == 1
+        titles = (await db_session.scalars(select(Item.title))).all()
+        assert list(titles) == ["Persuasion"]
+
+    async def test_every_query_failing_still_raises(self, db_session):
+        """Tolerating partial failure must not quietly tolerate total failure - an
+        ingest that fetched nothing at all is a broken run, not an empty catalog."""
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, json={"error": {"message": "backendFailed"}})
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await ingest_google_books(
+                db_session,
+                api_key="k",
+                queries=["subject:fiction", "subject:poetry"],
+                pages=1,
+                transport=_transport(handle),
+                sleep=_noop_sleep,
+            )

@@ -11,13 +11,16 @@ Two constraints shape the client, and both come straight from MusicBrainz's term
   * **A descriptive User-Agent is mandatory.** Requests without one identifying the
     application (and ideally a contact) are blocked. It is set on every request.
   * **One request per second** for anonymous callers; exceeding it earns a 503. The
-    client paces itself between requests and backs off once on 503.
+    client paces itself between requests and, when a 503 comes anyway, retries with
+    exponentially growing gaps rather than giving up - a transient 503 on one request
+    should not kill an entire ingest.
 
 Unlike Spotify, genres need no enrichment call: a release-group search result already
 carries folksonomy `tags`, which the normalizer orders by count and uses as genres.
 """
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
@@ -25,7 +28,10 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingestion.catalog import CatalogRecord, upsert_items
+from app.ingestion.http import send_with_retries
 from app.models.enums import Domain
+
+logger = logging.getLogger(__name__)
 
 BASE_URL = "https://musicbrainz.org/ws/2"
 
@@ -42,10 +48,9 @@ DEFAULT_QUERIES = (
     "tag:ambient AND primarytype:album",
 )
 
-# MusicBrainz answers 503 when the one-request-per-second limit is exceeded; a single
-# back-off turns a transient throttle into a pause rather than a failed ingest.
-_MAX_RETRIES = 1
-_RETRYABLE = (503, 429)
+# MusicBrainz answers 503 when the one-request-per-second limit is exceeded, and it
+# does so unpredictably under load rather than only after a burst. That is what first
+# exposed the shared retry policy as too thin - see app/ingestion/http.py.
 
 
 def release_group_to_record(release_group: dict[str, Any]) -> CatalogRecord:
@@ -124,15 +129,14 @@ class MusicBrainzClient:
             await self._sleep(self._rate_limit_seconds)
         self._made_a_request = True
 
-        for attempt in range(_MAX_RETRIES + 1):
-            response = await self._client.get(path, params=params)
-            if response.status_code in _RETRYABLE and attempt < _MAX_RETRIES:
-                retry_after = float(response.headers.get("Retry-After", self._rate_limit_seconds))
-                await self._sleep(retry_after)
-                continue
-            response.raise_for_status()
-            return response.json()
-        raise RuntimeError("retry loop exited without returning")
+        return await send_with_retries(
+            lambda: self._client.get(path, params=params),
+            sleep=self._sleep,
+            # The backoff curve starts from this client's own pacing interval, so a
+            # source permitting one request per second does not retry faster than
+            # that even on its first back-off.
+            base_delay=self._rate_limit_seconds,
+        )
 
     async def search_release_groups(
         self, query: str, pages: int = 1, limit: int = 25
@@ -170,9 +174,24 @@ async def ingest_musicbrainz(
     idempotent and keyed on (domain, external_id). One client is reused across all
     queries so the rate-limit pacing spans the whole ingest, not just each query.
     `transport`/`sleep` exist only for tests.
+
+    A failing query costs its own results and no more, for the same reason as the
+    Google Books ingest: these are independent searches, and MusicBrainz sheds load
+    with a 503 on individual requests. Total failure still raises - a run that
+    fetched nothing is broken, not an empty catalog.
     """
     records: list[CatalogRecord] = []
+    failures: list[httpx.HTTPError] = []
+
     async with MusicBrainzClient(user_agent, transport=transport, sleep=sleep) as client:
         for query in queries:
-            records.extend(await client.search_release_groups(query, pages=pages))
+            try:
+                records.extend(await client.search_release_groups(query, pages=pages))
+            except httpx.HTTPError as exc:
+                failures.append(exc)
+                logger.warning("MusicBrainz query %r failed, skipping it: %s", query, exc)
+
+    if queries and len(failures) == len(queries):
+        raise failures[-1]
+
     return await upsert_items(session, Domain.MUSIC, records)

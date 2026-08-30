@@ -215,8 +215,12 @@ class TestClient:
             await c.search_release_groups("tag:jazz", pages=2, limit=25)
         assert slept == [1.0]  # one gap between two requests, none before the first
 
-    async def test_backs_off_once_on_503_then_succeeds(self):
-        """MusicBrainz answers 503 when the rate limit is exceeded."""
+    async def test_retries_repeatedly_on_503_with_growing_backoff(self):
+        """One retry is not enough, and this is not hypothetical: a single
+        transient 503 on the very first request killed a real ingest run that
+        MusicBrainz then served fine seconds later. The service asks callers to
+        back off rather than give up, so the client retries several times with
+        exponentially growing gaps."""
         calls = {"n": 0}
         slept = []
 
@@ -225,17 +229,57 @@ class TestClient:
 
         def handle(request: httpx.Request) -> httpx.Response:
             calls["n"] += 1
-            if calls["n"] == 1:
-                return httpx.Response(503, headers={"Retry-After": "3"}, json={})
+            if calls["n"] <= 3:
+                return httpx.Response(503, json={})
             return _search_response([KIND_OF_BLUE])
 
         async with MusicBrainzClient(
             "Wend/test (x@y.z)", transport=_transport(handle), sleep=recording_sleep
         ) as c:
             records = await c.search_release_groups("tag:jazz", pages=1)
-        assert calls["n"] == 2
-        assert 3.0 in slept
+
+        assert calls["n"] == 4
+        # Doubling, not a flat wait: a service shedding load recovers faster if
+        # callers spread out rather than all returning at the same interval.
+        assert slept == [1.0, 2.0, 4.0]
         assert [r.title for r in records] == ["Kind of Blue"]
+
+    async def test_retry_after_wins_when_it_asks_for_longer(self):
+        """A server naming its own delay knows better than our backoff curve;
+        we take whichever is longer rather than hammering it sooner."""
+        slept = []
+
+        async def recording_sleep(seconds):
+            slept.append(seconds)
+
+        calls = {"n": 0}
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(503, headers={"Retry-After": "9"}, json={})
+            return _search_response([KIND_OF_BLUE])
+
+        async with MusicBrainzClient(
+            "Wend/test (x@y.z)", transport=_transport(handle), sleep=recording_sleep
+        ) as c:
+            await c.search_release_groups("tag:jazz", pages=1)
+        assert slept == [9.0]
+
+    async def test_gives_up_after_the_retry_budget(self):
+        """Retrying forever would hang an ingest on a genuinely down service."""
+        calls = {"n": 0}
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return httpx.Response(503, json={})
+
+        async with MusicBrainzClient(
+            "Wend/test (x@y.z)", transport=_transport(handle), sleep=_noop_sleep
+        ) as c:
+            with pytest.raises(httpx.HTTPStatusError):
+                await c.search_release_groups("tag:jazz", pages=1)
+        assert calls["n"] == 5  # the initial attempt plus four retries
 
     async def test_raises_on_a_persistent_error(self):
         def handle(request: httpx.Request) -> httpx.Response:
@@ -283,3 +327,38 @@ class TestIngest:
                 sleep=_noop_sleep,
             )
         assert await db_session.scalar(select(func.count()).select_from(Item)) == 2
+
+    async def test_one_failing_query_does_not_discard_the_others(self, db_session):
+        """The eight genre searches are independent; one shedding a 503 after its
+        retry budget should not throw away the seven that worked."""
+
+        def handle(request: httpx.Request) -> httpx.Response:
+            if "rock" in request.url.params.get("query", ""):
+                return httpx.Response(503, json={})
+            return _search_response([KIND_OF_BLUE])
+
+        written = await ingest_musicbrainz(
+            db_session,
+            user_agent="Wend/test (x@y.z)",
+            queries=["tag:jazz", "tag:rock", "tag:folk"],
+            pages=1,
+            transport=_transport(handle),
+            sleep=_noop_sleep,
+        )
+        assert written == 1
+        titles = (await db_session.scalars(select(Item.title))).all()
+        assert list(titles) == ["Kind of Blue"]
+
+    async def test_every_query_failing_still_raises(self, db_session):
+        def handle(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, json={})
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await ingest_musicbrainz(
+                db_session,
+                user_agent="Wend/test (x@y.z)",
+                queries=["tag:jazz", "tag:rock"],
+                pages=1,
+                transport=_transport(handle),
+                sleep=_noop_sleep,
+            )

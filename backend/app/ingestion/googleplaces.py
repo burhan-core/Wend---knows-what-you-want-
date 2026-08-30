@@ -30,6 +30,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingestion.catalog import CatalogRecord, upsert_items
+from app.ingestion.http import send_with_retries
 from app.models.enums import Domain
 
 BASE_URL = "https://places.googleapis.com"
@@ -83,9 +84,8 @@ DEFAULT_LOCATIONS = (
     "Salmiya, Kuwait",
 )
 
-_MAX_RETRIES = 1
-_DEFAULT_RETRY_AFTER = 1.0
-_RETRYABLE = (429, 503)
+# The retry policy is shared across every upstream client - see
+# app/ingestion/http.py for why a single retry proved too few in practice.
 
 
 def _review_text(review: dict[str, Any]) -> str:
@@ -170,15 +170,11 @@ class GooglePlacesClient:
         await self._client.aclose()
 
     async def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
-        for attempt in range(_MAX_RETRIES + 1):
-            response = await self._client.post(path, json=body)
-            if response.status_code in _RETRYABLE and attempt < _MAX_RETRIES:
-                retry_after = float(response.headers.get("Retry-After", _DEFAULT_RETRY_AFTER))
-                await self._sleep(retry_after)
-                continue
-            response.raise_for_status()
-            return response.json()
-        raise RuntimeError("retry loop exited without returning")
+        # POST rather than GET, which is why the shared policy takes a send
+        # callable rather than a path: Places search is a POST with a field mask.
+        return await send_with_retries(
+            lambda: self._client.post(path, json=body), sleep=self._sleep
+        )
 
     async def search_places(
         self, query: str, pages: int = 1, page_size: int = 20

@@ -37,9 +37,13 @@ async def _run(pages: int) -> int:
         written = await ingest_google_books(session, api_key=api_key, pages=pages)
         await session.commit()
     await dispose_engine()
+    # Deliberately does not claim every subject succeeded: individual queries can
+    # fail with a 503 and be skipped, and each one that does is logged as a warning
+    # above. Saying "across N subjects" here would quietly overstate the run.
     print(
         f"Ingested {written} books from Google Books "
-        f"across {len(DEFAULT_QUERIES)} subjects x {pages} page(s)."
+        f"(attempted {len(DEFAULT_QUERIES)} subjects x {pages} page(s); "
+        f"any skipped subjects are logged above)."
     )
     return 0
 

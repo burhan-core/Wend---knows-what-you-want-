@@ -25,6 +25,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingestion.catalog import CatalogRecord, upsert_items
+from app.ingestion.http import send_with_retries
 from app.models.enums import Domain
 
 ACCOUNTS_TOKEN_URL = "https://accounts.spotify.com/api/token"
@@ -33,10 +34,8 @@ API_BASE_URL = "https://api.spotify.com/v1"
 # GET /artists takes up to 50 ids per call.
 _ARTISTS_PER_CALL = 50
 
-# Spotify throttles with 429 + Retry-After; one retry turns a transient throttle
-# into a pause rather than a failed ingest (mirrors the TMDB client).
-_MAX_RETRIES = 1
-_DEFAULT_RETRY_AFTER = 1.0
+# Spotify throttles with 429 + Retry-After. The retry policy is shared across every
+# upstream client - see app/ingestion/http.py.
 
 
 def album_to_record(album: dict[str, Any], artist_genres: dict[str, list[str]]) -> CatalogRecord:
@@ -119,15 +118,9 @@ class SpotifyClient:
         token = await self._access_token()
         url = f"{API_BASE_URL}{path}"
         headers = {"Authorization": f"Bearer {token}"}
-        for attempt in range(_MAX_RETRIES + 1):
-            response = await self._client.get(url, params=params, headers=headers)
-            if response.status_code == 429 and attempt < _MAX_RETRIES:
-                retry_after = float(response.headers.get("Retry-After", _DEFAULT_RETRY_AFTER))
-                await self._sleep(retry_after)
-                continue
-            response.raise_for_status()
-            return response.json()
-        raise RuntimeError("retry loop exited without returning")
+        return await send_with_retries(
+            lambda: self._client.get(url, params=params, headers=headers), sleep=self._sleep
+        )
 
     async def _artist_genres(self, artist_ids: list[str]) -> dict[str, list[str]]:
         """{artist_id: genres} for every id, batched at 50 per request."""

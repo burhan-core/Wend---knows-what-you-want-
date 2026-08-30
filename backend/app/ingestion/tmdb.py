@@ -17,6 +17,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingestion.catalog import CatalogRecord, upsert_items
+from app.ingestion.http import send_with_retries
 from app.models.enums import Domain
 
 BASE_URL = "https://api.themoviedb.org/3"
@@ -24,8 +25,8 @@ BASE_URL = "https://api.themoviedb.org/3"
 # TMDB is generous (dozens of req/s) but does throttle with 429 + Retry-After.
 # A single retry turns a transient throttle into a pause instead of a failed
 # ingest; anything past that is a real problem worth surfacing.
-_MAX_RETRIES = 1
-_DEFAULT_RETRY_AFTER = 1.0
+# The retry policy is shared across every upstream client - see
+# app/ingestion/http.py for why a single retry proved too few in practice.
 
 
 def movie_to_record(movie: dict[str, Any], genre_map: dict[int, str]) -> CatalogRecord:
@@ -90,18 +91,14 @@ class TmdbClient:
         await self._client.aclose()
 
     async def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """GET `path`, retrying once on a 429 and raising on any other 4xx/5xx."""
-        for attempt in range(_MAX_RETRIES + 1):
-            response = await self._client.get(path, params=params)
-            if response.status_code == 429 and attempt < _MAX_RETRIES:
-                retry_after = float(response.headers.get("Retry-After", _DEFAULT_RETRY_AFTER))
-                await self._sleep(retry_after)
-                continue
-            response.raise_for_status()
-            return response.json()
-        # Unreachable: the loop either returns JSON or raises. Present so the type
-        # checker sees every path returns, and as a tripwire if the bounds change.
-        raise RuntimeError("retry loop exited without returning")
+        """GET `path` under the shared retry policy, raising on any other 4xx/5xx.
+
+        A 401 is a bad key and is deliberately *not* retried: repeating it only
+        delays the real diagnosis.
+        """
+        return await send_with_retries(
+            lambda: self._client.get(path, params=params), sleep=self._sleep
+        )
 
     async def genre_map(self) -> dict[int, str]:
         """`{genre_id: name}`, fetched once and cached for the client's lifetime."""

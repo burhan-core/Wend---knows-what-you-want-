@@ -30,9 +30,12 @@ async def _run(pages: int) -> int:
         written = await ingest_musicbrainz(session, user_agent=USER_AGENT, pages=pages)
         await session.commit()
     await dispose_engine()
+    # See the Google Books ingest for why this does not claim every genre succeeded:
+    # individual queries can be skipped after a 503, and each is logged above.
     print(
         f"Ingested {written} albums from MusicBrainz "
-        f"across {len(DEFAULT_QUERIES)} genres x {pages} page(s)."
+        f"(attempted {len(DEFAULT_QUERIES)} genres x {pages} page(s); "
+        f"any skipped genres are logged above)."
     )
     return 0
 

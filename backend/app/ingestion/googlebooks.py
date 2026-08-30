@@ -16,6 +16,7 @@ from the response.
 """
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
@@ -23,7 +24,10 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ingestion.catalog import CatalogRecord, upsert_items
+from app.ingestion.http import send_with_retries
 from app.models.enums import Domain
+
+logger = logging.getLogger(__name__)
 
 BASE_URL = "https://www.googleapis.com/books/v1"
 
@@ -41,9 +45,9 @@ DEFAULT_QUERIES = (
     "subject:travel",
 )
 
-_MAX_RETRIES = 1
-_DEFAULT_RETRY_AFTER = 1.0
-_RETRYABLE = (429, 503)
+# Google Books returns 503 unpredictably under load - the same query observed
+# failing three times in a row and then succeeding, with no parameter changed. The
+# shared policy in app/ingestion/http.py rides that out; a single retry did not.
 
 
 def volume_to_record(volume: dict[str, Any]) -> CatalogRecord:
@@ -115,15 +119,9 @@ class GoogleBooksClient:
         await self._client.aclose()
 
     async def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
-        for attempt in range(_MAX_RETRIES + 1):
-            response = await self._client.get(path, params=params)
-            if response.status_code in _RETRYABLE and attempt < _MAX_RETRIES:
-                retry_after = float(response.headers.get("Retry-After", _DEFAULT_RETRY_AFTER))
-                await self._sleep(retry_after)
-                continue
-            response.raise_for_status()
-            return response.json()
-        raise RuntimeError("retry loop exited without returning")
+        return await send_with_retries(
+            lambda: self._client.get(path, params=params), sleep=self._sleep
+        )
 
     async def search_volumes(
         self, query: str, pages: int = 1, limit: int = 20
@@ -158,9 +156,28 @@ async def ingest_google_books(
     transport: httpx.AsyncBaseTransport | None = None,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> int:
-    """Search each query, normalize, and upsert every result. Returns rows written."""
+    """Search each query, normalize, and upsert every result. Returns rows written.
+
+    A failing query costs its own results and no more. Google Books answers 503
+    `backendFailed` on individual subjects while others are served fine, and an
+    ingest is a batch of independent searches - letting one of them abort the run
+    would throw away everything already fetched for no reason.
+
+    Total failure still raises: a run that fetched nothing at all is broken, not an
+    empty catalog, and must not be reported as a successful ingest of zero books.
+    """
     records: list[CatalogRecord] = []
+    failures: list[httpx.HTTPError] = []
+
     async with GoogleBooksClient(api_key, transport=transport, sleep=sleep) as client:
         for query in queries:
-            records.extend(await client.search_volumes(query, pages=pages))
+            try:
+                records.extend(await client.search_volumes(query, pages=pages))
+            except httpx.HTTPError as exc:
+                failures.append(exc)
+                logger.warning("Google Books query %r failed, skipping it: %s", query, exc)
+
+    if queries and len(failures) == len(queries):
+        raise failures[-1]
+
     return await upsert_items(session, Domain.BOOK, records)

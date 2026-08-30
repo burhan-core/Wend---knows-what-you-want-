@@ -20,7 +20,7 @@ def test_health_endpoint_reports_ok():
 def test_health_reports_the_currently_implemented_phase():
     # Spec Section 6/10: the app must never be ambiguous about which phase is live.
     body = client.get("/health").json()
-    assert body["phase"] == 0
+    assert body["phase"] == 2
 
 
 def test_openapi_schema_is_generated():

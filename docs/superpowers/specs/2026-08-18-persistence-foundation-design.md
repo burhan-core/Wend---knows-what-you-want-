@@ -90,7 +90,10 @@ As specified in `docs/DATA_MODEL.md`, with these implementation details:
 
 `get_current_user()` in `app/api/deps.py` is the only place a user identity is resolved.
 
-- cookie absent → mint uuid4, insert a `users` row, set `wend_uid` (`httponly`, `samesite=lax`)
+- cookie absent, development → fall back to the seeded dev user (ADR-0003), so local work has a
+  stable identity across browsers and restarts
+- cookie absent, any other environment → mint uuid4
+- either way, upsert the resulting id's `users` row and set `wend_uid` (`httponly`, `samesite=lax`)
 - cookie present, row missing → recreate the row rather than raising
 - returns `user_id`; every service function below it takes `user_id` as an explicit parameter
 

@@ -1,13 +1,12 @@
 /**
  * Dashboard home.
- * Phase 0: static shell only. The mesh gradient background, mood state and
- * domain rails land in Phase 1 and Phase 4 respectively.
+ *
+ * The page itself is deliberately thin: `Dashboard` owns the fetch and the three
+ * states, so the route is just where it is mounted. Phase 4's onboarding flow
+ * will sit alongside it rather than inside it.
  */
+import Dashboard from "@/components/Dashboard";
+
 export default function Home() {
-  return (
-    <main>
-      <h1>Wend</h1>
-      <p>A personal taste dashboard that notices when you change.</p>
-    </main>
-  );
+  return <Dashboard />;
 }

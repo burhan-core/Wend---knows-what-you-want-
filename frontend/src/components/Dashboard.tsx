@@ -125,20 +125,22 @@ function Loaded({
     // Explicitly not an error: an account with no history has nothing to
     // recommend yet, and saying so is different from failing.
     return (
-      <p className="notice">
-        Nothing to show yet — log something you have watched, read or eaten and the rails will fill
+      <p className="notice loaded-enter">
+        Nothing to show yet. Log something you have watched, read or eaten and the rails will fill
         in.
       </p>
     );
   }
 
   return (
-    <>
+    // One entrance for the whole block, not one per rail: five staggered rails
+    // would be decoration on content the user opened the app to read.
+    <div className="loaded-enter">
       <DriftPanel data={data} />
       {rails.map((rail) => (
         <Rail key={rail.domain} rail={rail} onFeedback={onFeedback} />
       ))}
-    </>
+    </div>
   );
 }
 

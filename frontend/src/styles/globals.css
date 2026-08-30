@@ -66,8 +66,13 @@ body {
   filter: blur(80px);
   /* ADR-0007: the mood transition is as visible at its midpoint as at its ends,
      so it is slow enough to read and interpolated in OKLCH by the custom
-     properties themselves. */
-  transition: background-color 800ms ease-in-out;
+     properties themselves. 800ms is far past the sub-300ms bar for UI motion, and
+     deliberately so - this is ambient background, not a control responding to a
+     click, and the ADR fixes the range at 600-900ms.
+     The curve is explicit rather than `ease-in-out`: the built-in keywords are
+     weak in the middle, which is exactly where a colour interpolation is most
+     visible. */
+  transition: background-color 800ms cubic-bezier(0.4, 0, 0.2, 1);
   will-change: transform;
 }
 
@@ -127,11 +132,45 @@ body {
   }
 }
 
+/* Content entrance.
+   The dashboard is one round trip, so "Reading your taste..." is replaced by five
+   full rails in a single frame. Without this the swap reads as a glitch rather
+   than as an arrival. Deliberately 180ms and 6px: this is a tool opened daily, so
+   the motion should register as responsiveness, not as an animation. Applied once
+   to the content block, never per card - a stagger across five rails would be
+   decoration on something the user is trying to read. */
+@keyframes content-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.loaded-enter {
+  animation: content-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 /* A drifting field is decorative; someone who asked for less motion gets the
-   colour without the movement. */
+   colour without the movement. Transitions are collapsed rather than removed so
+   final states still apply - a mood change must still recolour the background,
+   it just arrives immediately instead of over 800ms. */
 @media (prefers-reduced-motion: reduce) {
   .mesh__blob {
     animation: none;
+  }
+
+  .loaded-enter {
+    animation: none;
+  }
+
+  .mesh__blob,
+  .card__btn,
+  .drift {
+    transition-duration: 0.01ms;
   }
 }
 
@@ -286,9 +325,17 @@ body {
   border: 1px solid oklch(1 0 0 / 0.14);
   border-radius: 8px;
   cursor: pointer;
+  /* 150ms with a real curve rather than the built-in `ease`. Feedback on a card is
+     a frequent action, so this is fast enough to read as the button responding
+     rather than as an animation playing. */
   transition:
-    background-color 150ms ease,
-    border-color 150ms ease;
+    background-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Tactile press: the button acknowledges the click before the network does. */
+.card__btn:active {
+  transform: translateY(1px);
 }
 
 .card__btn:hover {

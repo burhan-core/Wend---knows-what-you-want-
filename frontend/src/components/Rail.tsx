@@ -27,8 +27,9 @@ export default function Rail({ rail, onFeedback }: Props) {
 
   return (
     // aria-label carries the raw domain too, so the accessible name stays stable
-    // if the display label is reworded.
-    <section className="rail" aria-label={`${rail.domain} — ${label}`}>
+    // if the display label is reworded. Plain hyphen, not an em-dash: the screen
+    // reader announces the separator, and an em-dash reads as a long pause.
+    <section className="rail" aria-label={`${rail.domain} - ${label}`}>
       <h2 className="rail__heading">{label}</h2>
       <div className="rail__track">
         {rail.items.map((item) => (

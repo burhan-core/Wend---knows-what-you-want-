@@ -217,7 +217,7 @@ client sending `mood=hungry` has a bug, and quietly serving an unconditioned rai
 | `app/api/routes/dashboard.py` | resolve once, condition every rail |
 | `app/api/schemas.py` | `mood` in the response |
 | `docs/API_SPEC.md` | the new parameter and response field |
-| `docs/DECISIONS.md` | ADR-0022 |
+| `docs/DECISIONS.md` | ADR-0023 (ADR-0022 was taken by the recipe source) |
 
 No migration. No model changes. No new dependency.
 

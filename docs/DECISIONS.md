@@ -613,3 +613,51 @@ scheduled** — it is owed work, recorded here so it is not forgotten.
 **Still owed in 1C.** The recipe source, and the Places refresh cron above.
 
 ---
+
+## ADR-0022 — Slice 1C closes: Spoonacular for recipes, and what a recipe record deliberately omits — *2026-08-30*
+
+**Decision.** Recipes come from Spoonacular (`app/ingestion/spoonacular.py`), ingested by cuisine
+rather than by anything geographic, normalized to the same `CatalogRecord` as the other four
+sources. This is the fifth and last domain of slice 1C.
+
+**Recipes are the one domain with no geography, and that changes the coverage question.** ADR-0021
+dropped Yelp because it barely covers India or Kuwait, and a restaurant you cannot reach is
+worthless. During this work the same objection was raised against recipe sources — and it does not
+hold. A biryani recipe is the same recipe in Ponnani, Kuwait City or anywhere else. What matters for
+recipes is **cuisine breadth**, not location, which is a far easier problem and a different test.
+
+**So coverage was measured, not assumed** — the same discipline ADR-0021 applied to OpenStreetMap.
+Spoonacular's free tier returns roughly: Italian 271, Mexican 179, **Indian 121**, Middle Eastern 33,
+Japanese 29, Thai 25, Korean 23, African 2. It is plainly Western-skewed, but Indian is the third
+largest cuisine on the platform and Middle Eastern is present, which is enough to fill the domain
+without misrepresenting it. African at 2 is effectively absent and is not claimed otherwise.
+
+**What a recipe record deliberately does not describe.** Spoonacular returns a `summary`, and it is
+generated boilerplate: *"could satisfy your Indian craving in around 45 minutes. This recipe serves 6
+and costs 94 cents per serving."* That is price, effort and portion count — none of which say how a
+dish tastes — and handing it to the encoder would dilute every recipe embedding with the same
+templated filler. It is therefore **not** in the described fields, on exactly the reasoning ADR-0021
+used for a restaurant's address and rating: those identify or score a thing rather than saying what
+it is like.
+
+What is described instead is cuisine, dish type, diet and above all the **ingredient list**. A
+recipe has no synopsis, but "curry powder, garam masala, ground coriander, black-eyed peas" locates a
+dish in the shared space better than any prose summary would. `readyInMinutes` is stored for a card
+to show and likewise not described — 45 minutes is effort, not flavour.
+
+**A 402 is not retried.** Spoonacular bills the free tier in points per day and answers `402` when
+the budget is spent. That cannot succeed on retry, so unlike 429/500/503 it is absent from the
+retryable set (`app/ingestion/http.py`) — retrying would only spend tomorrow's budget sooner and hide
+the real cause. For the same reason the ingest script defaults to one page per cuisine rather than
+the largest run the API would allow.
+
+**Cost accepted, and one number worth stating.** On the live catalog the recipe rail scores
+0.11–0.14 cosine, against 0.4+ on the film rail. Recipes genuinely sit further from films and music
+in the shared space, so cross-domain recommendations *into* recipes are weaker than within the
+media domains. That is a real limitation of describing a dish by its ingredients, it is visible in
+the product, and it should not be quoted as if the rails were equally strong.
+
+**Slice 1C is now closed**: films (TMDB), music (MusicBrainz), books (Google Books), restaurants
+(Google Places) and recipes (Spoonacular). The Places refresh cron from ADR-0021 remains owed.
+
+---

@@ -17,6 +17,7 @@ CREDENTIALS = [
     ("SPOTIFY_CLIENT_SECRET", "spotify_client_secret", "music"),
     ("GOOGLE_BOOKS_API_KEY", "google_books_api_key", "books"),
     ("GOOGLE_PLACES_API_KEY", "google_places_api_key", "restaurants"),
+    ("SPOONACULAR_API_KEY", "spoonacular_api_key", "recipes"),
     ("ANTHROPIC_API_KEY", "anthropic_api_key", "LLM phrasing only, optional"),
 ]
 

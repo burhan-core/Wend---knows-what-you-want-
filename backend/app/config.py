@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     # Kuwait (ADR-0021). Kept separate from the Books key because Places must be
     # enabled and billed on its own.
     google_places_api_key: str = ""
+    # Recipes come from Spoonacular. Unlike restaurants, recipes are not
+    # geographic - a biryani recipe is the same recipe anywhere - so the coverage
+    # question here is cuisine breadth, not location (ADR-0022).
+    spoonacular_api_key: str = ""
 
     # LLM: narrow use only, never the recommender
     anthropic_api_key: str = ""

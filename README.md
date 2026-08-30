@@ -42,12 +42,18 @@ What is **not** live, stated plainly:
   synthetic items with known structure (ADR-0015). A live demo waits on the upstream catalogs.
 - **Two constants are unmeasured priors and say so**: ADR-0010's seed half-life (k = 15) and the
   changepoint hazard rate (1/60). Both are tunable against synthetic personas once those exist.
-- **Upstream catalog clients are nearly complete.** Live: TMDB for films (ADR-0017), MusicBrainz for
-  music (ADR-0019, no key needed), Google Books for books (ADR-0020), and Google Places for
-  restaurants (ADR-0021). A Spotify client also exists (ADR-0018) but is not the active music source
-  — Spotify's Web API now requires the app owner to hold Premium. Only the **recipe** source is still
-  owed. Regardless of which keys you have, a 69-item catalog ships with the repo (ADR-0013), so
-  everything above runs from a clean checkout with no credentials.
+- **All five upstream catalog clients are live** (slice 1C is closed): TMDB for films (ADR-0017),
+  MusicBrainz for music (ADR-0019, no key needed), Google Books for books (ADR-0020), Google Places
+  for restaurants (ADR-0021) and Spoonacular for recipes (ADR-0022). A Spotify client also exists
+  (ADR-0018) but is not the active music source — Spotify's Web API now requires the app owner to
+  hold Premium. Regardless of which keys you have, a 69-item catalog ships with the repo (ADR-0013),
+  so everything runs from a clean checkout with no credentials.
+- **The rails are not equally strong.** On the live catalog the recipe rail scores 0.11–0.14 cosine
+  against 0.4+ for films: a dish described by its ingredients genuinely sits further from a film than
+  films sit from each other (ADR-0022). The music catalog skews obscure for a different reason —
+  MusicBrainz genre search ranks by text relevance, not popularity (ADR-0019). Both are catalog
+  limitations rather than retrieval ones, and neither should be quoted as if all five rails were
+  comparable.
 - **Restaurant content must be refreshed, not archived.** Google's terms allow storing a place id
   indefinitely but not the rest of its content beyond 30 days, so the Places ingest is built to be
   re-run on a schedule. That cron is **not yet scheduled** (ADR-0021).
@@ -93,6 +99,7 @@ cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe scripts/ingest_tmdb.py --p
 cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe scripts/ingest_musicbrainz.py --pages 2  # music       (no key)
 cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe scripts/ingest_googlebooks.py --pages 2  # books       (GOOGLE_BOOKS_API_KEY)
 cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe scripts/ingest_googleplaces.py           # restaurants (GOOGLE_PLACES_API_KEY)
+cd backend && PYTHONPATH=. ./.venv/Scripts/python.exe scripts/ingest_spoonacular.py --pages 1  # recipes     (SPOONACULAR_API_KEY)
 ```
 
 Notes on the sources: music comes from MusicBrainz, which is free and needs no key (a Spotify client
